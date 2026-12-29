@@ -3,8 +3,10 @@ import Button from "../components/common/Button";
 import DietSection from "../components/step2/DietSections";
 import AllergySection from "../components/step2/AllergySection";
 
-import SecondStepImage from "../assets/SecondStepBG.png";
-import Logo from "../assets/logo.png";
+import SecondStepImage from "../assets/SecondStepBG.webp";
+import SecondStepImage480 from "../assets/SecondStepBG-480.webp";
+import SecondStepImage768 from "../assets/SecondStepBG-768.webp";
+import Logo from "../assets/logo.webp";
 
 const foodPreferenceOptions = [
   { value: "rice", label: "Rice" },
@@ -38,7 +40,12 @@ export default function SecondStep({ step, nextStep, prevStep, formData, setForm
 
           <img
             src={SecondStepImage}
+            srcSet={`${SecondStepImage480} 480w, ${SecondStepImage768} 768w, ${SecondStepImage} 1054w`}
+            sizes="(min-width: 1280px) 512px, (min-width: 1024px) 40vw, 100vw"
             alt="Healthy Food"
+            width={1054}
+            height={1492}
+            decoding="async"
             className="w-full h-full object-cover"
           />
 
@@ -50,6 +57,9 @@ export default function SecondStep({ step, nextStep, prevStep, formData, setForm
   <img
     src={Logo}
     alt="Vitals & Vitality"
+    width={48}
+    height={48}
+    decoding="async"
     className="w-12 h-12 object-contain"
   />
 

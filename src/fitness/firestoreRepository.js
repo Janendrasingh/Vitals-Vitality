@@ -7,7 +7,7 @@ import {
   query,
   where,
 } from "firebase/firestore";
-import { db } from "../firebase/client.js";
+import { db } from "../firebase/firestoreClient.js";
 
 const repository = createFitnessRepository(db, {
   collection,

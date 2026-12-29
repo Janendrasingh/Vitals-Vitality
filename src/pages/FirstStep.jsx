@@ -5,7 +5,9 @@ import ActivityCard from "../components/step1/ActivityCard";
 import GoalCard from "../components/step1/GoalCard";
 import Button from "../components/common/Button";
 
-import smoothie from "../assets/FirstStepBG.jpg";
+import smoothie from "../assets/FirstStepBG.webp";
+import smoothie480 from "../assets/FirstStepBG-480.webp";
+import smoothie768 from "../assets/FirstStepBG-768.webp";
 
 export default function FirstStep({ step, nextStep, formData, setFormData, onReturnDashboard }) {
   const goals = [
@@ -65,7 +67,13 @@ export default function FirstStep({ step, nextStep, formData, setFormData, onRet
 
           <img
             src={smoothie}
+            srcSet={`${smoothie480} 480w, ${smoothie768} 768w, ${smoothie} 1448w`}
+            sizes="(min-width: 768px) 384px, 320px"
             alt="Smoothie"
+            width={1448}
+            height={1086}
+            decoding="async"
+            fetchPriority="high"
             className="w-80 md:w-96 mt-86 mx-auto rounded-3xl rotate-6 transition-all duration-500 hover:rotate-0 hover:-translate-y-3 hover:scale-105 hover:shadow-[0_40px_80px_rgba(0,0,0,0.35)]"
           />
 

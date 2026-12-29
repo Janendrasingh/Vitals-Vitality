@@ -4,7 +4,7 @@ import {
   serverTimestamp,
   setDoc,
 } from "firebase/firestore";
-import { db } from "./client.js";
+import { db } from "./firestoreClient.js";
 
 const validGoals = new Set(["Weight Loss", "Muscle Gain", "Maintenance"]);
 

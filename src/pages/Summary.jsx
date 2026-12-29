@@ -1,6 +1,8 @@
 import ProgressBar from "../components/common/ProgressBar";
-import Logo from "../assets/logo.png";
-import SummaryBG from "../assets/FourthStepBG.png";
+import Logo from "../assets/logo.webp";
+import SummaryBG from "../assets/FourthStepBG.webp";
+import SummaryBG480 from "../assets/FourthStepBG-480.webp";
+import SummaryBG768 from "../assets/FourthStepBG-768.webp";
 
 import SummarySection from "../components/step4/SummarySection";
 
@@ -17,7 +19,12 @@ export default function Summary({ userData, onGoDashboard }) {
 
           <img
             src={SummaryBG}
+            srcSet={`${SummaryBG480} 480w, ${SummaryBG768} 768w, ${SummaryBG} 1024w`}
+            sizes="(min-width: 1280px) 512px, (min-width: 1024px) 40vw, 100vw"
             alt="Healthy Bowl"
+            width={1024}
+            height={1536}
+            decoding="async"
             className="absolute inset-0 w-full h-full object-cover"
           />
 
@@ -32,6 +39,9 @@ export default function Summary({ userData, onGoDashboard }) {
             <img
               src={Logo}
               alt="Logo"
+              width={40}
+              height={40}
+              decoding="async"
               className="w-10 h-10 object-contain"
             />
 

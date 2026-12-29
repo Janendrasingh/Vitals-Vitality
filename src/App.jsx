@@ -1,14 +1,14 @@
-import { useEffect, useRef, useState } from "react";
+import { lazy, useEffect, useRef, useState } from "react";
 import { onAuthStateChanged, signOut } from "firebase/auth";
 
-import { auth, db, isFirebaseConfigured } from "./firebase/client";
-import { loadOrCreateUserProfile, saveUserProfile } from "./firebase/userProfile";
-import FirstStep from "./pages/FirstStep";
-import SecondStep from "./pages/SecondStep";
-import ThirdStep from "./pages/ThirdStep";
-import Summary from "./pages/Summary";
-import Dashboard from "./pages/Dashboard";
-import AuthPage from "./pages/AuthPage";
+import { auth, isFirebaseConfigured } from "./firebase/client";
+
+const FirstStep = lazy(() => import("./pages/FirstStep.jsx"));
+const SecondStep = lazy(() => import("./pages/SecondStep.jsx"));
+const ThirdStep = lazy(() => import("./pages/ThirdStep.jsx"));
+const Summary = lazy(() => import("./pages/Summary.jsx"));
+const Dashboard = lazy(() => import("./pages/Dashboard.jsx"));
+const AuthPage = lazy(() => import("./pages/AuthPage.jsx"));
 
 const emptyProfile = {
   fullName: "",
@@ -70,7 +70,7 @@ export default function App() {
   const saveQueue = useRef(Promise.resolve());
 
   useEffect(() => {
-    if (!isFirebaseConfigured || !auth || !db) {
+    if (!isFirebaseConfigured || !auth) {
       return undefined;
     }
 
@@ -96,6 +96,7 @@ export default function App() {
       setProfileStatus("loading");
       setProfileError("");
       try {
+        const { loadOrCreateUserProfile } = await import("./firebase/userProfile.js");
         const loadedProfile = await loadOrCreateUserProfile(currentUser);
         if (requestId !== activeRequest) return;
         setFormData(loadedProfile.profile);
@@ -116,14 +117,17 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    if (!user || profileStatus !== "ready" || !profileDirty || !db) return undefined;
+    if (!user || profileStatus !== "ready" || !profileDirty || !isFirebaseConfigured) return undefined;
     const revision = profileRevision.current;
     const timeout = window.setTimeout(() => {
       setSaveStatus("saving");
       setSaveError("");
       saveQueue.current = saveQueue.current
         .catch(() => undefined)
-        .then(() => saveUserProfile(user, formData, createdAt.current))
+        .then(async () => {
+          const { saveUserProfile } = await import("./firebase/userProfile.js");
+          return saveUserProfile(user, formData, createdAt.current);
+        })
         .then((savedCreatedAt) => {
           createdAt.current = savedCreatedAt;
           if (profileRevision.current === revision) {

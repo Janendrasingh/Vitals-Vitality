@@ -1,6 +1,5 @@
 import { getApps, initializeApp } from "firebase/app";
 import { getAuth } from "firebase/auth";
-import { getFirestore } from "firebase/firestore";
 
 const environment = import.meta.env || {};
 
@@ -15,7 +14,7 @@ export const isFirebaseConfigured = Object.values(requiredConfig).every(
   (value) => typeof value === "string" && value.trim().length > 0
 );
 
-const firebaseApp = isFirebaseConfigured
+export const firebaseApp = isFirebaseConfigured
   ? getApps()[0] || initializeApp({
       ...requiredConfig,
       storageBucket: environment.VITE_FIREBASE_STORAGE_BUCKET,
@@ -24,4 +23,3 @@ const firebaseApp = isFirebaseConfigured
   : null;
 
 export const auth = firebaseApp ? getAuth(firebaseApp) : null;
-export const db = firebaseApp ? getFirestore(firebaseApp) : null;

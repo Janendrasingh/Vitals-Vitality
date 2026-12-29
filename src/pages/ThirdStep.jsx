@@ -2,8 +2,10 @@ import ProgressBar from "../components/common/ProgressBar";
 import Button from "../components/common/Button";
 import LifestyleSection from "../components/step3/LifestyleSection";
 
-import Logo from "../assets/logo.png";
-import ThirdStepImage from "../assets/ThirdStepBG.png";
+import Logo from "../assets/logo.webp";
+import ThirdStepImage from "../assets/ThirdStepBG.webp";
+import ThirdStepImage480 from "../assets/ThirdStepBG-480.webp";
+import ThirdStepImage768 from "../assets/ThirdStepBG-768.webp";
 
 export default function ThirdStep({
   step,
@@ -24,7 +26,12 @@ export default function ThirdStep({
 
           <img
             src={ThirdStepImage}
+            srcSet={`${ThirdStepImage480} 480w, ${ThirdStepImage768} 768w, ${ThirdStepImage} 1024w`}
+            sizes="(min-width: 1280px) 512px, (min-width: 1024px) 40vw, 100vw"
             alt="Lifestyle"
+            width={1024}
+            height={1536}
+            decoding="async"
             className="w-full h-full object-cover"
           />
 
@@ -35,6 +42,9 @@ export default function ThirdStep({
             <img
               src={Logo}
               alt="Logo"
+              width={40}
+              height={40}
+              decoding="async"
               className="w-10 h-10"
             />
 

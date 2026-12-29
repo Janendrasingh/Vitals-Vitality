@@ -1,5 +1,5 @@
 import { doc, getDoc, serverTimestamp, setDoc } from "firebase/firestore";
-import { db } from "./client";
+import { db } from "./firestoreClient.js";
 
 export const emptyUserProfile = {
   fullName: "",

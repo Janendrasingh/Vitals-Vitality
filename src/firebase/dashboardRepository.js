@@ -9,7 +9,7 @@ import {
   serverTimestamp,
   setDoc,
 } from "firebase/firestore";
-import { db } from "./client.js";
+import { db } from "./firestoreClient.js";
 
 function requireUid(uid) {
   if (typeof uid !== "string" || !uid.trim()) {
