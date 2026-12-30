@@ -6,8 +6,10 @@ export default function AllergyChip({
 }) {
   return (
     <button
+      type="button"
+      aria-pressed={active}
       onClick={onClick}
-      className={`group flex items-center gap-2 rounded-full border px-5 py-3 transition-all duration-300 hover:scale-105 active:scale-95
+      className={`group flex items-center gap-2 rounded-full border px-5 py-3 transition-all duration-300 hover:scale-105 active:scale-95 focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-orange-200
 
       ${
         active

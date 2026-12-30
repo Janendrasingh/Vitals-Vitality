@@ -4,12 +4,18 @@ export default function GoalCard({
   icon,
   active,
   onClick,
+  id,
+  describedBy,
 }) {
   return (
-    <div
+    <button
+      id={id}
+      type="button"
+      aria-pressed={active}
+      aria-describedby={describedBy}
       onClick={onClick}
-      className={`rounded-2xl p-6 cursor-pointer border transition-all duration-300
-      hover:-translate-y-1 hover:shadow-lg
+      className={`w-full text-left rounded-2xl p-6 cursor-pointer border transition-all duration-300
+      hover:-translate-y-1 hover:shadow-lg focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-green-200
 
       ${
         active
@@ -17,15 +23,15 @@ export default function GoalCard({
           : "border-gray-200 bg-white hover:border-green-400"
       }`}
     >
-      <div className="text-2xl">{icon}</div>
+      <span className="block text-2xl">{icon}</span>
 
-      <h2 className="mt-3 font-bold text-lg">
+      <span className="block mt-3 font-bold text-lg">
         {title}
-      </h2>
+      </span>
 
-      <p className="mt-2 text-sm text-gray-500">
+      <span className="block mt-2 text-sm text-gray-500">
         {description}
-      </p>
-    </div>
+      </span>
+    </button>
   );
 }

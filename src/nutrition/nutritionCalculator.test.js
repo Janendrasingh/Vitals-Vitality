@@ -43,11 +43,52 @@ test("uses the selected activity multiplier and ignores imported active calories
   assert.equal(withSyncedActivity.tdee, calculateNutritionTargets(profile).tdee);
 });
 
+test("matches independently calculated BMR and TDEE across supported activity multipliers", () => {
+  const scenarios = [
+    { gender: "Male", weight: 70, height: 175, age: 30, bmr: 1649 },
+    { gender: "Female", weight: 70, height: 175, age: 30, bmr: 1483 },
+    { gender: "Female", weight: 70.5, height: 175.5, age: 30, bmr: 1491 },
+    { gender: "Male", weight: 25, height: 90, age: 18, bmr: 728 },
+    { gender: "Male", weight: 350, height: 250, age: 100, bmr: 4568 },
+  ];
+  const multipliers = [
+    ["Sedentary", 1.2],
+    ["Moderate", 1.55],
+    ["Very Active", 1.725],
+  ];
+
+  for (const scenario of scenarios) {
+    const { bmr, ...inputs } = scenario;
+    for (const [activity, multiplier] of multipliers) {
+      const result = calculateNutritionTargets({ ...inputs, activity, goal: "Maintenance" });
+      assert.equal(result.bmr, bmr);
+      assert.equal(result.activityMultiplier, multiplier);
+      assert.equal(result.tdee, Math.round(bmr * multiplier));
+      assert.equal(result.calorieTarget, result.tdee);
+    }
+  }
+});
+
 test("applies a capped, conservative weight-loss deficit no lower than BMR", () => {
   const result = calculateNutritionTargets({ ...profile, goal: "Weight Loss" });
 
   assert.equal(result.calorieTarget, result.tdee - 500);
   assert.ok(result.calorieTarget >= result.bmr);
+});
+
+test("keeps the BMR floor when a low TDEE cannot support the full weight-loss deficit", () => {
+  const result = calculateNutritionTargets({
+    age: 100,
+    weight: 25,
+    height: 90,
+    gender: "Female",
+    activity: "Sedentary",
+    goal: "Weight Loss",
+  });
+
+  assert.equal(result.bmr, 152);
+  assert.equal(result.tdee, 182);
+  assert.equal(result.calorieTarget, result.bmr);
 });
 
 test("applies a capped muscle-gain surplus", () => {
@@ -57,14 +98,31 @@ test("applies a capped muscle-gain surplus", () => {
   assert.ok(result.calorieTarget <= result.tdee + 300);
 });
 
-test("uses body weight and goal to calculate macros close to the calorie target", () => {
-  for (const goal of ["Weight Loss", "Muscle Gain", "Maintenance"]) {
-    const result = calculateNutritionTargets({ ...profile, goal });
+test("applies goal-specific protein, fat, and carbohydrate calorie allocation", () => {
+  const scenarios = [
+    { ...profile },
+    { age: 100, weight: 25, height: 90, gender: "Female", activity: "Sedentary" },
+    { age: 100, weight: 350, height: 250, gender: "Male", activity: "Very Active" },
+  ];
+  const proteinRates = { "Weight Loss": 1.6, "Muscle Gain": 1.8, Maintenance: 1.2 };
 
-    assert.ok(result.proteinTarget > 0);
-    assert.ok(result.carbohydrateTarget > 0);
-    assert.ok(result.fatTarget > 0);
-    assert.ok(Math.abs(result.macroCalories - result.calorieTarget) <= 10);
+  for (const scenario of scenarios) {
+    for (const [goal, proteinPerKg] of Object.entries(proteinRates)) {
+      const result = calculateNutritionTargets({ ...scenario, goal });
+      const expectedProtein = Math.round(Math.min(
+        Number(scenario.weight) * proteinPerKg,
+        (result.calorieTarget * 0.35) / 4
+      ));
+      const expectedFat = Math.round((result.calorieTarget * 0.3) / 9);
+      const expectedCarbohydrates = Math.max(0, Math.round(
+        (result.calorieTarget - expectedProtein * 4 - expectedFat * 9) / 4
+      ));
+
+      assert.equal(result.proteinTarget, expectedProtein);
+      assert.equal(result.fatTarget, expectedFat);
+      assert.equal(result.carbohydrateTarget, expectedCarbohydrates);
+      assert.ok(Math.abs(result.macroCalories - result.calorieTarget) <= 10);
+    }
   }
 });
 
@@ -74,6 +132,12 @@ test("returns an explicit unavailable result for missing or invalid profile data
     { ...profile, weight: "not a number" },
     { ...profile, height: "0" },
     { ...profile, age: "17" },
+    { ...profile, age: NaN },
+    { ...profile, weight: NaN },
+    { ...profile, height: NaN },
+    { ...profile, age: Infinity },
+    { ...profile, weight: -Infinity },
+    { ...profile, height: Infinity },
     { ...profile, gender: "Non-Binary" },
     { ...profile, activity: "" },
     { ...profile, goal: "Unknown" },

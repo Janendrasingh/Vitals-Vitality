@@ -9,14 +9,22 @@ const labels=[
 export default function ActivitySlider({
   activity,
   setActivity,
+  error,
 }){
 
+const activityScore = typeof activity === "number" && Number.isFinite(activity)
+  ? activity
+  : typeof activity === "string" && activity.trim() && Number.isFinite(Number(activity))
+    ? Number(activity)
+    : null;
+const hasValidActivityScore = Number.isInteger(activityScore) && activityScore >= 0 && activityScore <= 100;
 const getLabel=()=>{
 
-if(activity<=20) return "Sedentary";
-if(activity<=40) return "Light";
-if(activity<=60) return "Moderately Active";
-if(activity<=80) return "Active";
+if(!hasValidActivityScore) return "Choose activity level";
+if(activityScore<=20) return "Sedentary";
+if(activityScore<=40) return "Light";
+if(activityScore<=60) return "Moderately Active";
+if(activityScore<=80) return "Active";
 
 return "Vigorous";
 
@@ -28,7 +36,7 @@ return(
 
 <div className="flex justify-between items-center mb-4">
 
-<label className="text-sm font-semibold uppercase">
+<label htmlFor="activityScore" className="text-sm font-semibold uppercase">
 
 Daily Activity Level
 
@@ -45,9 +53,14 @@ Daily Activity Level
 <input
 
 type="range"
+id="activityScore"
+name="activityScore"
 min="0"
 max="100"
-value={activity}
+step="1"
+value={hasValidActivityScore ? activityScore : ""}
+aria-invalid={error ? "true" : undefined}
+aria-describedby={error ? "activityScore-error" : undefined}
 onChange={(e)=>setActivity(Number(e.target.value))}
 className="w-full accent-green-700 cursor-pointer"
 
@@ -66,6 +79,12 @@ labels.map(item=>(
 }
 
 </div>
+
+{error && (
+  <p id="activityScore-error" role="alert" className="mt-2 text-sm text-red-700">
+    {error}
+  </p>
+)}
 
 </div>
 

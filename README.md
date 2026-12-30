@@ -42,6 +42,34 @@ The stored user profile contains the account UID/email, onboarding fields (name,
 
 If authentication or profile loading fails, check the browser message, Firebase Console provider/database configuration, and the published Firestore rules. No Firebase project credentials have been included in this repository.
 
+### Local Firebase Emulator integration tests
+
+The repository configures local-only Auth, Firestore, and Functions emulator endpoints:
+
+| Emulator | Address |
+| --- | --- |
+| Authentication | `127.0.0.1:9099` |
+| Firestore | `127.0.0.1:8080` |
+| Functions | `127.0.0.1:5001` |
+
+Run the integration suite from the project root with:
+
+```powershell
+npm run test:emulator
+```
+
+The script explicitly uses the `demo-vitals-and-vitality` project and starts only Auth and Firestore. It does not read `.env.local`, use production Firebase credentials, or contact production services. The emulator loads `firestore.rules`; test users and documents are temporary and are discarded when the command exits. Firebase CLI and JDK 21 or newer are required by the installed Firebase CLI. When multiple Java versions are installed, set `JAVA_HOME` to the JDK 21+ installation before running the script. Functions are configured for local development but are not started by this suite because the Google Health function requires OAuth setup and external provider calls; no Functions or Google Health integration result is implied.
+
+### Local browser end-to-end tests
+
+Install the Playwright Chromium browser once with `npx playwright install chromium`, then run:
+
+```powershell
+npm run test:e2e
+```
+
+The Playwright suite starts the Vite app on `127.0.0.1:4174` inside `firebase emulators:exec`, using only the `demo-vitals-and-vitality` Auth and Firestore emulators. Emulator mode fails closed if the app project ID is not that demo ID. The E2E server overrides `.env.local` with demo-only Firebase settings and disables the Google Health provider URL/client ID. The suite blocks non-local browser requests. Chromium screenshots for the tested viewport sizes are saved under `artifacts/phase-5.23/`. JDK 21 or newer is required by the installed Firebase CLI; no production Firebase credentials, data, or service endpoints are used.
+
 ### Firebase Hosting and PWA
 
 The Vite production build is served from `dist/` by Firebase Hosting. The Hosting configuration includes an SPA fallback for client-side routes. The web app manifest, application icons, service worker, and offline fallback are included. The service worker caches only same-origin static build assets, icons, and the manifest; it does not cache HTML navigations, Firebase data, authentication responses, or Google Health API responses. Signing in and syncing require a network connection.
@@ -151,7 +179,7 @@ npm run lint
 npm run build
 ```
 
-The tests cover provider payload normalization, unavailable values, duplicate records, overlapping workouts, date ranges, Firestore persistence paths, browser authentication headers, empty responses, permission errors, and provider failures. Firestore Emulator rules tests and live Google OAuth/API calls require external configuration and are not claimed as tested in this workspace.
+The tests cover provider payload normalization, unavailable values, duplicate records, overlapping workouts, date ranges, Firestore persistence paths, browser authentication headers, empty responses, permission errors, and provider failures. The local `npm run test:emulator` suite covers Auth and Firestore rules against emulators. Live Google OAuth/API calls are not part of that suite.
 
 Meal suggestions are examples filtered against the selected diet and known allergies. They are not medical advice; users should check ingredient labels and cross-contamination warnings.
 

@@ -161,6 +161,23 @@ test("reports missing ingredient IDs instead of substituting zero", () => {
   assert.match(result.errors.join(" "), /missing from the ingredient database/);
 });
 
+test("rejects ingredient arithmetic that overflows the supported numeric range", () => {
+  const extremeIngredient = {
+    ...testOnlyIngredients[0],
+    nutritionPer100g: {
+      ...testOnlyIngredients[0].nutritionPer100g,
+      calories: Number.MAX_VALUE,
+    },
+  };
+  const result = calculateMealNutrition([
+    { ingredientId: "fixture-grain", quantityGrams: 100 },
+  ], [extremeIngredient]);
+
+  assert.equal(result.available, false);
+  assert.equal(result.total, null);
+  assert.match(result.errors.join(" "), /exceeds the supported numeric range/);
+});
+
 test("rejects incomplete ingredient nutrient records", () => {
   const incompleteIngredients = [{
     ...testOnlyIngredients[0],

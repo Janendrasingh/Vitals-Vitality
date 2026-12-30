@@ -33,13 +33,16 @@ export function calculateDailyNutritionBalance(targets, meals) {
       )
       : [null];
     const complete = values.every(Number.isFinite);
-    consumed[nutrient] = complete ? values.reduce((total, value) => total + value, 0) : null;
+    const total = complete ? values.reduce((sum, value) => sum + value, 0) : null;
+    const totalIsFinite = Number.isFinite(total);
+    consumed[nutrient] = totalIsFinite ? total : null;
 
     const target = parseNonNegativeNumber(targets?.[targetField]);
-    remaining[nutrient] = complete && target !== null
-      ? Math.max(target - consumed[nutrient], 0)
+    remaining[nutrient] = totalIsFinite && target !== null
+      ? Math.max(target - total, 0)
       : null;
     if (!complete) errors.push(`Remaining ${nutrient} is unavailable because a logged meal is missing valid ${nutrient} data.`);
+    else if (!totalIsFinite) errors.push(`Remaining ${nutrient} is unavailable because the logged total exceeds the supported numeric range.`);
     else if (target === null) errors.push(`Remaining ${nutrient} is unavailable because its daily target is invalid or unavailable.`);
   }
 

@@ -56,6 +56,22 @@ test("merges plan fields without replacing unrelated existing document data", as
   assert.equal(firestore.documents.get("users/user-a/nutritionPlans/2026-10-30").notes, "keep this");
 });
 
+test("profile target changes update only the requested date-specific plan", async () => {
+  const firestore = createFirestore();
+  const repository = createNutritionPlanRepository({}, firestore);
+  const historicalPlan = { ...plan, calorieTarget: 2200, goal: "Weight Loss" };
+  const currentPlan = { ...plan, calorieTarget: 2556, goal: "Maintenance" };
+
+  await repository.saveNutritionPlan("user-a", "2026-10-29", historicalPlan);
+  await repository.saveNutritionPlan("user-a", "2026-10-30", historicalPlan);
+  await repository.saveNutritionPlan("user-a", "2026-10-30", currentPlan);
+
+  assert.equal((await repository.loadNutritionPlan("user-a", "2026-10-29")).calorieTarget, 2200);
+  assert.equal((await repository.loadNutritionPlan("user-a", "2026-10-29")).goal, "Weight Loss");
+  assert.equal((await repository.loadNutritionPlan("user-a", "2026-10-30")).calorieTarget, 2556);
+  assert.equal((await repository.loadNutritionPlan("user-a", "2026-10-30")).goal, "Maintenance");
+});
+
 test("rejects missing users, invalid dates, and invalid targets", async () => {
   const repository = createNutritionPlanRepository({}, createFirestore());
 

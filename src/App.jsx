@@ -66,6 +66,7 @@ export default function App() {
   const [formData, setFormData] = useState(emptyProfile);
   const [profileDirty, setProfileDirty] = useState(false);
   const profileRevision = useRef(0);
+  const observedAuthUser = useRef({ initialized: false, id: null });
   const createdAt = useRef(null);
   const saveQueue = useRef(Promise.resolve());
 
@@ -73,9 +74,17 @@ export default function App() {
     if (!isFirebaseConfigured || !auth) {
       return undefined;
     }
-
     let activeRequest = 0;
     const unsubscribe = onAuthStateChanged(auth, async (currentUser) => {
+      const currentUserId = currentUser?.uid ?? null;
+      if (
+        observedAuthUser.current.initialized &&
+        currentUserId === observedAuthUser.current.id
+      ) {
+        return;
+      }
+      observedAuthUser.current = { initialized: true, id: currentUserId };
+
       const requestId = ++activeRequest;
       profileRevision.current += 1;
       setUser(currentUser);
@@ -153,15 +162,19 @@ export default function App() {
   }
 
   function nextStep() {
-    if (step < 4) setStep((previous) => previous + 1);
+    setStep((previous) => (previous < 4 ? previous + 1 : previous));
   }
 
   function prevStep() {
-    if (step > 1) setStep((previous) => previous - 1);
+    setStep((previous) => (previous > 1 ? previous - 1 : previous));
   }
 
   function editStep(targetStep) {
     setReturningFromDashboard(true);
+    setStep(targetStep);
+  }
+
+  function reviewStep(targetStep) {
     setStep(targetStep);
   }
 
@@ -240,7 +253,7 @@ export default function App() {
       return (
         <div>
           <ProfileSyncStatus status={saveStatus} error={saveError} accountEmail={user.email} onRetry={() => setSaveAttempt((attempt) => attempt + 1)} onSignOut={handleSignOut} />
-          <Summary step={step} userData={formData} onGoDashboard={returnToDashboard} />
+          <Summary step={step} userData={formData} onGoDashboard={returnToDashboard} onEditStep={reviewStep} />
         </div>
       );
     case 5:

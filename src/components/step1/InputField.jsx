@@ -5,6 +5,12 @@ export default function InputField({
   placeholder,
   value,
   onChange,
+  error,
+  required = false,
+  min,
+  max,
+  step,
+  maxLength,
 }) {
   return (
     <div className="flex flex-col">
@@ -23,11 +29,18 @@ export default function InputField({
         placeholder={placeholder}
         value={value}
         onChange={onChange}
-        className="
+        required={required}
+        min={min}
+        max={max}
+        step={step}
+        maxLength={maxLength}
+        aria-invalid={error ? "true" : undefined}
+        aria-describedby={error ? `${name}-error` : undefined}
+        className={`
           w-full
           rounded-xl
           border
-          border-gray-200
+          ${error ? "border-red-500" : "border-gray-200"}
           bg-gray-50
           px-4
           py-3
@@ -37,12 +50,17 @@ export default function InputField({
           transition-all
           duration-300
 
-          focus:border-green-500
+          ${error ? "focus:border-red-500 focus:ring-red-100" : "focus:border-green-500"}
           focus:ring-4
-          focus:ring-green-100
-        "
+          ${error ? "" : "focus:ring-green-100"}
+        `}
       />
 
+      {error && (
+        <p id={`${name}-error`} role="alert" className="mt-2 text-sm text-red-700">
+          {error}
+        </p>
+      )}
     </div>
   );
 }

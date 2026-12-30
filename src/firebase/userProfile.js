@@ -20,16 +20,19 @@ export const emptyUserProfile = {
   onboardingComplete: false,
 };
 
-function normalizeProfile(data = {}) {
+export function normalizeProfile(data = {}) {
+  const profileData = data && typeof data === "object" ? data : {};
   return {
     ...emptyUserProfile,
-    ...data,
-    diets: Array.isArray(data.diets) ? data.diets : [],
-    foodPreferences: Array.isArray(data.foodPreferences) ? data.foodPreferences : [],
-    allergies: Array.isArray(data.allergies) ? data.allergies : [],
-    customAllergies: Array.isArray(data.customAllergies) ? data.customAllergies : [],
-    activityScore: Number.isFinite(data.activityScore) ? data.activityScore : 50,
-    onboardingComplete: data.onboardingComplete === true,
+    ...profileData,
+    diets: Array.isArray(profileData.diets) ? profileData.diets : [],
+    foodPreferences: Array.isArray(profileData.foodPreferences) ? profileData.foodPreferences : [],
+    allergies: Array.isArray(profileData.allergies) ? profileData.allergies : [],
+    customAllergies: Array.isArray(profileData.customAllergies) ? profileData.customAllergies : [],
+    activityScore: Object.hasOwn(profileData, "activityScore")
+      ? profileData.activityScore
+      : emptyUserProfile.activityScore,
+    onboardingComplete: profileData.onboardingComplete === true,
   };
 }
 
@@ -43,35 +46,52 @@ function profileDocument(user, profile, createdAtValue) {
   };
 }
 
-export async function loadOrCreateUserProfile(user) {
-  if (!db) throw new Error("Firebase is not configured.");
-  const profileRef = doc(db, "users", user.uid);
-  const profileSnapshot = await getDoc(profileRef);
+export function createUserProfileRepository(database, firestore) {
+  function requireDatabase() {
+    if (!database) throw new Error("Firebase is not configured.");
+  }
 
-  if (profileSnapshot.exists()) {
-    const data = profileSnapshot.data();
+  async function loadOrCreateUserProfile(user) {
+    requireDatabase();
+    const profileRef = firestore.doc(database, "users", user.uid);
+    const profileSnapshot = await firestore.getDoc(profileRef);
+
+    if (profileSnapshot.exists()) {
+      const data = profileSnapshot.data();
+      return {
+        profile: normalizeProfile(data),
+        createdAt: data.createdAt || null,
+      };
+    }
+
+    const initialProfile = {
+      ...emptyUserProfile,
+      fullName: user.displayName || "",
+    };
+    await firestore.setDoc(profileRef, profileDocument(user, initialProfile, firestore.serverTimestamp()));
+    const createdSnapshot = await firestore.getDoc(profileRef);
+    const createdData = createdSnapshot.data();
     return {
-      profile: normalizeProfile(data),
-      createdAt: data.createdAt || null,
+      profile: normalizeProfile(createdData),
+      createdAt: createdData.createdAt || null,
     };
   }
 
-  const initialProfile = {
-    ...emptyUserProfile,
-    fullName: user.displayName || "",
-  };
-  await setDoc(profileRef, profileDocument(user, initialProfile));
-  const createdSnapshot = await getDoc(profileRef);
-  const createdData = createdSnapshot.data();
-  return {
-    profile: normalizeProfile(createdData),
-    createdAt: createdData.createdAt || null,
-  };
+  async function saveUserProfile(user, profile, createdAtValue) {
+    requireDatabase();
+    const profileRef = firestore.doc(database, "users", user.uid);
+    await firestore.setDoc(profileRef, profileDocument(user, profile, createdAtValue));
+    return createdAtValue;
+  }
+
+  return { loadOrCreateUserProfile, saveUserProfile };
 }
 
-export async function saveUserProfile(user, profile, createdAtValue) {
-  if (!db) throw new Error("Firebase is not configured.");
-  const profileRef = doc(db, "users", user.uid);
-  await setDoc(profileRef, profileDocument(user, profile, createdAtValue));
-  return createdAtValue;
-}
+const repository = createUserProfileRepository(db, {
+  doc,
+  getDoc,
+  serverTimestamp,
+  setDoc,
+});
+
+export const { loadOrCreateUserProfile, saveUserProfile } = repository;

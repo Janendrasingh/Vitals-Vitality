@@ -1,4 +1,5 @@
 import DietCard from "./DietCard";
+import { toggleSelection } from "../../onboarding/preferences.js";
 
 export default function DietSection({ selected, onChange }) {
   const diets = [
@@ -23,13 +24,10 @@ export default function DietSection({ selected, onChange }) {
       icon: "🍇",
     },
   ];
+  const selectedDiets = Array.isArray(selected) ? selected : [];
 
   const toggleDiet = (diet) => {
-    if (selected.includes(diet)) {
-      onChange(selected.filter((item) => item !== diet));
-    } else {
-      onChange([...selected, diet]);
-    }
+    onChange(toggleSelection(selectedDiets, diet));
   };
 
   return (
@@ -52,7 +50,7 @@ export default function DietSection({ selected, onChange }) {
           <DietCard
             key={diet.title}
             {...diet}
-            selected={selected.includes(diet.title)}
+            selected={selectedDiets.includes(diet.title)}
             onClick={() => toggleDiet(diet.title)}
           />
         ))}

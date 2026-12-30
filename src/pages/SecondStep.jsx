@@ -7,6 +7,7 @@ import SecondStepImage from "../assets/SecondStepBG.webp";
 import SecondStepImage480 from "../assets/SecondStepBG-480.webp";
 import SecondStepImage768 from "../assets/SecondStepBG-768.webp";
 import Logo from "../assets/logo.webp";
+import { toggleSelection } from "../onboarding/preferences.js";
 
 const foodPreferenceOptions = [
   { value: "rice", label: "Rice" },
@@ -24,9 +25,7 @@ export default function SecondStep({ step, nextStep, prevStep, formData, setForm
   const foodPreferences = Array.isArray(formData.foodPreferences) ? formData.foodPreferences : [];
 
   function toggleFoodPreference(value) {
-    const updated = foodPreferences.includes(value)
-      ? foodPreferences.filter((preference) => preference !== value)
-      : [...foodPreferences, value];
+    const updated = toggleSelection(foodPreferences, value);
     setFormData((previous) => ({ ...previous, foodPreferences: updated }));
   }
 

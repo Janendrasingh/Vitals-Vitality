@@ -1,6 +1,12 @@
+import { useState } from "react";
 import ProgressBar from "../components/common/ProgressBar";
 import Button from "../components/common/Button";
 import LifestyleSection from "../components/step3/LifestyleSection";
+import {
+  runIfProfileValid,
+  updateFieldErrors,
+  validateLifestyleProfile,
+} from "../onboarding/profileValidation.js";
 
 import Logo from "../assets/logo.webp";
 import ThirdStepImage from "../assets/ThirdStepBG.webp";
@@ -15,6 +21,31 @@ export default function ThirdStep({
   setFormData,
   onReturnDashboard,
 }) {
+  const [errors, setErrors] = useState(() => validateLifestyleProfile(formData));
+
+  const handleFieldChange = (field, value) => {
+    const updatedProfile = { ...formData, [field]: value };
+    setFormData((previous) => ({ ...previous, [field]: value }));
+    setErrors((previous) => updateFieldErrors(previous, field, updatedProfile, validateLifestyleProfile));
+  };
+
+  const focusFirstError = (field) => {
+    const fieldIds = {
+      targetWeight: "targetWeight",
+      activityScore: "activityScore",
+      typicalDay: "typicalDay",
+    };
+    document.getElementById(fieldIds[field])?.focus();
+  };
+
+  const handleNavigation = (action) => {
+    const result = runIfProfileValid(formData, validateLifestyleProfile, action);
+    if (!result.isValid) {
+      setErrors(result.errors);
+      focusFirstError(Object.keys(result.errors)[0]);
+    }
+  };
+
   return (
     <div className="min-h-screen bg-slate-100 flex justify-center items-center p-6">
 
@@ -136,7 +167,7 @@ export default function ThirdStep({
 
           <div className="mt-12">
 
-            <LifestyleSection formData={formData} setFormData={setFormData} />
+            <LifestyleSection formData={formData} onFieldChange={handleFieldChange} errors={errors} />
 
           </div>
 
@@ -153,7 +184,7 @@ export default function ThirdStep({
               </button>
               {onReturnDashboard && (
                 <button
-                  onClick={onReturnDashboard}
+                  onClick={() => handleNavigation(onReturnDashboard)}
                   className="text-gray-600 hover:text-green-600 transition font-medium"
                   type="button"
                 >
@@ -162,7 +193,7 @@ export default function ThirdStep({
               )}
             </div>
 
-            <Button onClick={nextStep} />
+            <Button onClick={() => handleNavigation(nextStep)} />
 
           </div>
 

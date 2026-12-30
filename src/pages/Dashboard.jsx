@@ -12,6 +12,7 @@ import {
   LayoutDashboard,
   Leaf,
   LogOut,
+  Pencil,
   Plus,
   Settings,
   Sparkles,
@@ -22,19 +23,25 @@ import {
 } from "lucide-react";
 import { loadNutritionPlan, saveNutritionPlan } from "../firebase/nutritionPlans";
 import {
-  addManualSteps,
-  addWaterGlass,
   createDashboardEntryId,
   deleteDashboardMeal,
+  loadWaterHistory,
   migrateLegacyDashboard,
   saveDashboardMeal,
   saveDashboardWorkout,
   saveWeightEntry,
+  setWaterGlasses,
   subscribeDashboard,
 } from "../firebase/dashboardRepository";
 import { useFitnessIntegration } from "../fitness/useFitnessIntegration";
 import { calculateNutritionTargets } from "../nutrition/nutritionCalculator";
 import { calculateDailyNutritionBalance } from "../nutrition/dailyNutritionBalance";
+import {
+  mergeDashboardHistory,
+  parseDashboardState,
+  resetDashboardStateForDate,
+} from "../dashboard/dashboardState.js";
+import { calculateProgressPercent } from "../dashboard/progress.js";
 import {
   DEFAULT_MEAL_DISTRIBUTION,
   generateDailyMealPlan,
@@ -85,58 +92,32 @@ function getTodayKey() {
   return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
 }
 
-function getNutritionDateKey() {
-  return getTodayKey();
-}
-
-function normalizeDashboardDate(value) {
-  if (typeof value !== "string") return "";
-  const match = value.match(/^(\d{4})-(\d{1,2})-(\d{1,2})$/);
-  if (!match) return "";
-  return `${match[1]}-${match[2].padStart(2, "0")}-${match[3].padStart(2, "0")}`;
-}
-
-function emptyDashboardState() {
-  return {
-    date: getTodayKey(),
-    meals: [],
-    waterGlasses: 0,
-    weightEntries: [],
-    workouts: [],
-    steps: 0,
-  };
-}
-
-function readDashboardState(userId) {
-  const savedState = localStorage.getItem(`vitalsDashboard:${userId}`);
-  if (!savedState) return emptyDashboardState();
-
-  const parsedState = JSON.parse(savedState);
-  if (!parsedState || typeof parsedState !== "object" || Array.isArray(parsedState)) {
-    throw new Error("Saved dashboard records could not be read.");
-  }
-  if (normalizeDashboardDate(parsedState.date) !== getTodayKey()) {
+function readDashboardState(userId, date = getTodayKey()) {
+  try {
+    return parseDashboardState(localStorage.getItem(`vitalsDashboard:${userId}`), date);
+  } catch {
     return {
-      ...emptyDashboardState(),
-      weightEntries: Array.isArray(parsedState.weightEntries) ? parsedState.weightEntries : [],
+      ...parseDashboardState(null, date),
+      error: "Saved dashboard data could not be accessed. The stored value was left untouched.",
+      preserveStoredValue: true,
     };
   }
+}
 
-  const savedDashboardData = Object.fromEntries(
-    Object.entries(parsedState).filter(([key]) => key !== "fitMetrics")
-  );
-  return {
-    ...emptyDashboardState(),
-    ...savedDashboardData,
-    date: getTodayKey(),
-    meals: Array.isArray(parsedState.meals) ? parsedState.meals : [],
-    workouts: Array.isArray(parsedState.workouts) ? parsedState.workouts : [],
-    weightEntries: Array.isArray(parsedState.weightEntries) ? parsedState.weightEntries : [],
-    waterGlasses: Number.isInteger(parsedState.waterGlasses)
-      ? Math.min(Math.max(parsedState.waterGlasses, 0), 10)
-      : 0,
-    steps: Math.max(Number(parsedState.steps) || 0, 0),
-  };
+function executePendingDashboardOperation(userId, operation) {
+  if (operation.type === "meal") {
+    return saveDashboardMeal(userId, operation.date, operation.entry, operation.existingId ?? null);
+  }
+  if (operation.type === "weight") {
+    return saveWeightEntry(userId, operation.entry, operation.existingId ?? null);
+  }
+  if (operation.type === "workout") {
+    return saveDashboardWorkout(userId, operation.date, operation.entry);
+  }
+  if (operation.type === "water") {
+    return setWaterGlasses(userId, operation.date, operation.waterGlasses);
+  }
+  throw new Error("This dashboard change cannot be retried.");
 }
 
 function firstName(data) {
@@ -257,15 +238,18 @@ function getLoggedMacroTotal(meals, field) {
   return meals.reduce((total, meal) => total + Number(meal[field]), 0);
 }
 
-function DashboardModal({ mode, onClose, onSubmit, currentWeight }) {
+function DashboardModal({ mode, onClose, onSubmit, currentWeight, editingEntry = null }) {
+  const dialogRef = useRef(null);
+  const closeButtonRef = useRef(null);
+  const onCloseRef = useRef(onClose);
   const [values, setValues] = useState({
-    name: "",
-    calories: "",
-    protein: "",
-    carbs: "",
-    fat: "",
-    fiber: "",
-    weight: currentWeight ? String(currentWeight) : "",
+    name: editingEntry?.name ?? "",
+    calories: editingEntry?.calories == null ? "" : String(editingEntry.calories),
+    protein: editingEntry?.protein == null ? "" : String(editingEntry.protein),
+    carbs: editingEntry?.carbs == null ? "" : String(editingEntry.carbs),
+    fat: editingEntry?.fat == null ? "" : String(editingEntry.fat),
+    fiber: editingEntry?.fiber == null ? "" : String(editingEntry.fiber),
+    weight: editingEntry?.weight != null ? String(editingEntry.weight) : currentWeight ? String(currentWeight) : "",
     type: "strength",
     minutes: "",
     steps: "",
@@ -274,8 +258,51 @@ function DashboardModal({ mode, onClose, onSubmit, currentWeight }) {
   const [mealFormError, setMealFormError] = useState("");
   const isMeal = mode === "meal";
   const isWeight = mode === "weight";
-  const title = isMeal ? "Log a meal" : isWeight ? "Log your weight" : "Log activity";
-  const update = (field) => (event) => setValues((previous) => ({ ...previous, [field]: event.target.value }));
+  const title = isMeal
+    ? editingEntry ? "Edit meal" : "Log a meal"
+    : isWeight
+      ? editingEntry ? "Edit weight entry" : "Log your weight"
+      : "Log activity";
+
+  useEffect(() => {
+    onCloseRef.current = onClose;
+  }, [onClose]);
+
+  useEffect(() => {
+    closeButtonRef.current?.focus();
+    function handleDialogKeydown(event) {
+      if (event.key === "Escape") {
+        onCloseRef.current();
+        return;
+      }
+      if (event.key !== "Tab") return;
+      const focusable = [...dialogRef.current.querySelectorAll(
+        'button:not([disabled]), input:not([disabled]), select:not([disabled]), summary, a[href], [tabindex]:not([tabindex="-1"])'
+      )].filter((element) => element.getAttribute("aria-hidden") !== "true");
+      if (!focusable.length) {
+        event.preventDefault();
+        dialogRef.current.focus();
+        return;
+      }
+      const first = focusable[0];
+      const last = focusable[focusable.length - 1];
+      if (event.shiftKey && document.activeElement === first) {
+        event.preventDefault();
+        last.focus();
+      } else if (!event.shiftKey && document.activeElement === last) {
+        event.preventDefault();
+        first.focus();
+      }
+    }
+    document.addEventListener("keydown", handleDialogKeydown);
+    return () => {
+      document.removeEventListener("keydown", handleDialogKeydown);
+    };
+  }, []);
+  const update = (field) => (event) => {
+    setValues((previous) => ({ ...previous, [field]: event.target.value }));
+    if (field === "name" && mealFormError) setMealFormError("");
+  };
   const mealCalculation = useMemo(() => {
     const enteredIngredients = ingredientRows
       .filter((row) => row.ingredientId || row.quantityGrams !== "")
@@ -302,6 +329,10 @@ function DashboardModal({ mode, onClose, onSubmit, currentWeight }) {
   function handleSubmit(event) {
     event.preventDefault();
     if (isMeal) {
+      if (ingredientRows.length === 0 && !values.name.trim()) {
+        setMealFormError("Enter a meal name.");
+        return;
+      }
       if (mealCalculation) {
         if (!mealCalculation.available) {
           setMealFormError(mealCalculation.errors.join(" "));
@@ -318,7 +349,7 @@ function DashboardModal({ mode, onClose, onSubmit, currentWeight }) {
           carbs: mealCalculation.perServing.carbohydrates,
           fat: mealCalculation.perServing.fat,
           fiber: mealCalculation.perServing.fibre,
-        });
+        }, editingEntry);
         return;
       }
       onSubmit({
@@ -328,20 +359,22 @@ function DashboardModal({ mode, onClose, onSubmit, currentWeight }) {
         carbs: values.carbs === "" ? null : Number(values.carbs),
         fat: values.fat === "" ? null : Number(values.fat),
         fiber: values.fiber === "" ? null : Number(values.fiber),
-      });
+      }, editingEntry);
     } else if (isWeight) {
-      onSubmit({ weight: Number(values.weight) });
+      onSubmit({ weight: Number(values.weight) }, editingEntry);
     } else {
       const option = workoutOptions.find((item) => item.id === values.type);
       const minutes = Number(values.minutes);
-      const calories = Math.round((option?.met || 4) * (Number(currentWeight) || 70) * (minutes / 60));
+      const calories = Number.isFinite(currentWeight) && currentWeight > 0
+        ? Math.round((option?.met || 4) * currentWeight * (minutes / 60))
+        : null;
       onSubmit({
         type: values.type,
         label: option?.label || "Activity",
         minutes,
         calories,
         steps: Number(values.steps) || 0,
-      });
+      }, editingEntry);
     }
   }
 
@@ -352,7 +385,9 @@ function DashboardModal({ mode, onClose, onSubmit, currentWeight }) {
         aria-modal="true"
         className="dashboard-modal"
         onMouseDown={(event) => event.stopPropagation()}
+        ref={dialogRef}
         role="dialog"
+        tabIndex={-1}
       >
         <div className="flex items-start justify-between gap-4">
           <div>
@@ -361,21 +396,21 @@ function DashboardModal({ mode, onClose, onSubmit, currentWeight }) {
             </p>
             <h2 className="mt-2 text-2xl font-bold text-slate-900" id="dashboard-modal-title">{title}</h2>
           </div>
-          <button aria-label="Close dialog" className="dashboard-icon-button" onClick={onClose} type="button">
+          <button aria-label="Close dialog" className="dashboard-icon-button" onClick={onClose} ref={closeButtonRef} type="button">
             <X size={19} />
           </button>
         </div>
         <form className="mt-6 space-y-4" onSubmit={handleSubmit}>
           {isMeal ? (
             <>
-              <label className="dashboard-field">Meal name<input autoFocus onChange={update("name")} required={ingredientRows.length === 0} value={values.name} /></label>
-              <label className="dashboard-field">Calories<input disabled={ingredientRows.length > 0} min="1" onChange={update("calories")} required={ingredientRows.length === 0} type="number" value={values.calories} /></label>
+                  <label className="dashboard-field">Meal name<input autoFocus maxLength="120" onChange={update("name")} required={ingredientRows.length === 0} value={values.name} /></label>
+                  <label className="dashboard-field">Calories<input disabled={ingredientRows.length > 0} max="20000" min="0" onChange={update("calories")} required={ingredientRows.length === 0} type="number" value={values.calories} /></label>
               <p className="dashboard-modal-hint">Enter nutrition manually, or calculate it from cited ingredient records below.</p>
               <div className="dashboard-macro-inputs">
-                <label className="dashboard-field">Protein (g)<input disabled={ingredientRows.length > 0} min="0" onChange={update("protein")} type="number" value={values.protein} /></label>
-                <label className="dashboard-field">Carbs (g)<input disabled={ingredientRows.length > 0} min="0" onChange={update("carbs")} type="number" value={values.carbs} /></label>
-                <label className="dashboard-field">Fat (g)<input disabled={ingredientRows.length > 0} min="0" onChange={update("fat")} type="number" value={values.fat} /></label>
-                <label className="dashboard-field">Fibre (g)<input disabled={ingredientRows.length > 0} min="0" onChange={update("fiber")} type="number" value={values.fiber} /></label>
+                <label className="dashboard-field">Protein (g)<input disabled={ingredientRows.length > 0} max="2000" min="0" onChange={update("protein")} step="any" type="number" value={values.protein} /></label>
+                <label className="dashboard-field">Carbs (g)<input disabled={ingredientRows.length > 0} max="2000" min="0" onChange={update("carbs")} step="any" type="number" value={values.carbs} /></label>
+                <label className="dashboard-field">Fat (g)<input disabled={ingredientRows.length > 0} max="2000" min="0" onChange={update("fat")} step="any" type="number" value={values.fat} /></label>
+                <label className="dashboard-field">Fibre (g)<input disabled={ingredientRows.length > 0} max="2000" min="0" onChange={update("fiber")} step="any" type="number" value={values.fiber} /></label>
               </div>
               <section aria-label="Calculate nutrition from ingredients" className="space-y-3 rounded-xl border border-slate-200 p-4">
                 <div>
@@ -483,7 +518,7 @@ function DashboardModal({ mode, onClose, onSubmit, currentWeight }) {
               {mealFormError && <p aria-live="assertive" className="text-sm font-medium text-red-700" role="alert">{mealFormError}</p>}
             </>
           ) : isWeight ? (
-            <label className="dashboard-field">Weight (kg)<input autoFocus min="1" onChange={update("weight")} required step="0.1" type="number" value={values.weight} /></label>
+            <label className="dashboard-field">Weight (kg)<input autoFocus max="500" min="1" onChange={update("weight")} required step="0.1" type="number" value={values.weight} /></label>
           ) : (
             <>
               <label className="dashboard-field">
@@ -492,13 +527,13 @@ function DashboardModal({ mode, onClose, onSubmit, currentWeight }) {
                   {workoutOptions.map((option) => <option key={option.id} value={option.id}>{option.label}</option>)}
                 </select>
               </label>
-              <label className="dashboard-field">Duration (minutes)<input autoFocus min="1" onChange={update("minutes")} required type="number" value={values.minutes} /></label>
-              <label className="dashboard-field">Steps from this activity (optional)<input min="0" onChange={update("steps")} type="number" value={values.steps} /></label>
+              <label className="dashboard-field">Duration (minutes)<input autoFocus max="1440" min="1" onChange={update("minutes")} required type="number" value={values.minutes} /></label>
+              <label className="dashboard-field">Steps from this activity (optional)<input max="100000" min="0" onChange={update("steps")} step="1" type="number" value={values.steps} /></label>
             </>
           )}
           <button className="dashboard-primary-button w-full justify-center" type="submit">
             <Check size={18} />
-            Save {isMeal ? "meal" : isWeight ? "weight" : "activity"}
+            {editingEntry ? "Update" : "Save"} {isMeal ? "meal" : isWeight ? "weight" : "activity"}
           </button>
         </form>
       </section>
@@ -519,14 +554,30 @@ export default function Dashboard({
   onRetryProfileSave,
 }) {
   const nutrition = useMemo(() => calculateNutritionTargets(userData), [userData]);
-  const [dashboardData, setDashboardData] = useState(() => readDashboardState(userId));
+  const [initialDashboardCache] = useState(() => readDashboardState(userId));
+  const [activeDate, setActiveDate] = useState(() => initialDashboardCache.state.date);
+  const [dashboardData, setDashboardData] = useState(() => initialDashboardCache.state);
+  const [dashboardHistory, setDashboardHistory] = useState(() => initialDashboardCache.archivedDays);
+  const [pendingDashboardOperations, setPendingDashboardOperations] = useState(() => initialDashboardCache.pendingOperations);
+  const [dashboardCacheError, setDashboardCacheError] = useState(() => initialDashboardCache.error);
+  const [dashboardCacheWritable, setDashboardCacheWritable] = useState(() => !initialDashboardCache.preserveStoredValue);
+  const dashboardDataRef = useRef(dashboardData);
+  const dashboardHistoryRef = useRef(dashboardHistory);
+  const pendingDashboardOperationsRef = useRef(pendingDashboardOperations);
   const [dashboardSyncState, setDashboardSyncState] = useState({
     status: "loading",
     error: "",
   });
+  const [dashboardSyncAttempt, setDashboardSyncAttempt] = useState(0);
+  const [waterHistory, setWaterHistory] = useState([]);
+  const [waterHistoryError, setWaterHistoryError] = useState("");
+  const [waterHistoryAttempt, setWaterHistoryAttempt] = useState(0);
   const [view, setView] = useState("dashboard");
   const [modal, setModal] = useState(null);
+  const [editingEntry, setEditingEntry] = useState(null);
+  const modalReturnFocus = useRef(null);
   const [notice, setNotice] = useState("");
+  const pendingDashboardWrites = useRef(new Map());
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [mealDistribution, setMealDistribution] = useState(() => ({ ...DEFAULT_MEAL_DISTRIBUTION }));
   const [mealPlanOverride, setMealPlanOverride] = useState(null);
@@ -537,14 +588,13 @@ export default function Dashboard({
   });
   const nutritionPlanQueue = useRef(Promise.resolve());
   const fitness = useFitnessIntegration(userId);
-  const { meals, waterGlasses, weightEntries, workouts, steps } = dashboardData;
+  const dashboardDataForDate = resetDashboardStateForDate(dashboardData, activeDate);
+  const { meals, waterGlasses, weightEntries, workouts, steps } = dashboardDataForDate;
   const calorieGoal = nutrition.calorieTarget;
   const nutritionBalance = calculateDailyNutritionBalance(nutrition, meals);
   const consumed = nutritionBalance.consumed.calories;
   const caloriesLeft = nutritionBalance.remaining.calories;
-  const calorieProgress = Number.isFinite(consumed) && calorieGoal
-    ? Math.min((consumed / calorieGoal) * 100, 100)
-    : 0;
+  const calorieProgress = calculateProgressPercent(consumed, calorieGoal);
   const consumedMacros = {
     protein: nutritionBalance.consumed.protein,
     carbs: nutritionBalance.consumed.carbohydrates,
@@ -660,40 +710,124 @@ export default function Dashboard({
   }
 
   useEffect(() => {
-    localStorage.setItem(`vitalsDashboard:${userId}`, JSON.stringify(dashboardData));
-  }, [dashboardData, userId]);
+    const now = new Date();
+    const nextMidnight = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1).getTime();
+    const timeout = window.setTimeout(
+      () => {
+        const date = getTodayKey();
+        const previous = dashboardDataRef.current;
+        if (previous.date !== date) {
+          setDashboardHistory((history) => mergeDashboardHistory(history, previous));
+        }
+        setActiveDate(date);
+        setDashboardData((previous) => resetDashboardStateForDate(previous, date));
+      },
+      Math.max(nextMidnight - now.getTime() + 100, 1000)
+    );
+    return () => window.clearTimeout(timeout);
+  }, [activeDate]);
+
+  useEffect(() => {
+    if (!dashboardCacheWritable || dashboardData.date !== activeDate) return undefined;
+    let active = true;
+    Promise.resolve().then(() => {
+      if (!active) return;
+      try {
+        localStorage.setItem(`vitalsDashboard:${userId}`, JSON.stringify({
+          ...dashboardData,
+          history: dashboardHistory,
+          pendingOperations: pendingDashboardOperations,
+        }));
+      } catch {
+        setDashboardCacheWritable(false);
+        setDashboardCacheError("Dashboard data could not be saved on this device. Cloud synchronization may still be available.");
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, [
+    activeDate,
+    dashboardCacheWritable,
+    dashboardData,
+    dashboardHistory,
+    pendingDashboardOperations,
+    userId,
+  ]);
+
+  useEffect(() => {
+    dashboardDataRef.current = dashboardData;
+  }, [dashboardData]);
+
+  useEffect(() => {
+    dashboardHistoryRef.current = dashboardHistory;
+  }, [dashboardHistory]);
+
+  useEffect(() => {
+    pendingDashboardOperationsRef.current = pendingDashboardOperations;
+    for (const operation of pendingDashboardOperations) {
+      if (!pendingDashboardWrites.current.has(operation.key)) {
+        pendingDashboardWrites.current.set(
+          operation.key,
+          () => executePendingDashboardOperation(userId, operation)
+        );
+      }
+    }
+  }, [pendingDashboardOperations, userId]);
 
   useEffect(() => {
     let active = true;
     let unsubscribe = () => {};
-    const date = getTodayKey();
-    const legacy = readDashboardState(userId);
+    const date = activeDate;
+    const legacy = resetDashboardStateForDate(dashboardDataRef.current, date);
 
     async function synchronizeDashboard() {
       try {
+        const archivedDates = [];
+        for (const archivedDay of dashboardHistoryRef.current) {
+          await migrateLegacyDashboard(userId, archivedDay.date, archivedDay);
+          archivedDates.push(archivedDay.date);
+        }
         await migrateLegacyDashboard(userId, date, legacy);
+        for (const [key, write] of [...pendingDashboardWrites.current.entries()]) {
+          await write();
+          if (pendingDashboardWrites.current.get(key) === write) {
+            pendingDashboardWrites.current.delete(key);
+            const operation = pendingDashboardOperationsRef.current.find((item) => item.key === key);
+            if (operation) {
+              setPendingDashboardOperations((operations) => operations.filter((item) => item !== operation));
+              if (operation.type === "water") {
+                setWaterHistoryAttempt((attempt) => attempt + 1);
+              }
+            }
+          }
+        }
         if (!active) return;
+        if (archivedDates.length) {
+          setDashboardHistory((history) => history.filter((day) => !archivedDates.includes(day.date)));
+        }
         unsubscribe = subscribeDashboard(
           userId,
           date,
           (synchronizedData) => {
             if (!active) return;
+            if (pendingDashboardWrites.current.size) return;
             setDashboardData(synchronizedData);
             setDashboardSyncState({ status: "synced", error: "" });
           },
-          (error) => {
+          () => {
             if (!active) return;
             setDashboardSyncState({
               status: "error",
-              error: error.message || "Dashboard records could not be synchronized.",
+              error: "Dashboard records could not be synchronized. Check your connection and try again.",
             });
           }
         );
-      } catch (error) {
+      } catch {
         if (!active) return;
         setDashboardSyncState({
           status: "error",
-          error: error.message || "Dashboard records could not be synchronized.",
+          error: "Dashboard records could not be synchronized. Check your connection and try again.",
         });
       }
     }
@@ -703,13 +837,30 @@ export default function Dashboard({
       active = false;
       unsubscribe();
     };
-  }, [userId]);
+  }, [activeDate, dashboardSyncAttempt, userId]);
+
+  useEffect(() => {
+    let active = true;
+    loadWaterHistory(userId, activeDate, 7)
+      .then((history) => {
+        if (!active) return;
+        setWaterHistory(history);
+        setWaterHistoryError("");
+      })
+      .catch(() => {
+        if (!active) return;
+        setWaterHistoryError("Recent hydration history could not be loaded.");
+      });
+    return () => {
+      active = false;
+    };
+  }, [activeDate, userId, waterHistoryAttempt]);
 
   useEffect(() => {
     if (!nutrition.available) return undefined;
 
     let active = true;
-    const date = getNutritionDateKey();
+    const date = activeDate;
     const target = {
       calorieTarget: nutrition.calorieTarget,
       proteinTarget: nutrition.proteinTarget,
@@ -742,7 +893,7 @@ export default function Dashboard({
     return () => {
       active = false;
     };
-  }, [nutrition, planKey, userId]);
+  }, [activeDate, nutrition, planKey, userId]);
 
   function selectView(id) {
     setView(id);
@@ -756,49 +907,173 @@ export default function Dashboard({
     setMobileMenuOpen(false);
   }
 
-  function reportDashboardSaveError(error) {
-    setDashboardSyncState({
-      status: "error",
-      error: error.message || "Dashboard records could not be saved to your account.",
+  function openDashboardModal(mode, entry = null) {
+    modalReturnFocus.current = document.activeElement instanceof HTMLElement
+      ? document.activeElement
+      : null;
+    setEditingEntry(entry);
+    setModal(mode);
+  }
+
+  function closeDashboardModal() {
+    const returnFocus = modalReturnFocus.current;
+    setModal(null);
+    setEditingEntry(null);
+    window.requestAnimationFrame(() => {
+      if (returnFocus?.isConnected) returnFocus.focus();
     });
   }
 
-  function saveEntry(entry) {
+  function reportDashboardSaveError() {
+    setDashboardSyncState({
+      status: "error",
+      error: "Dashboard records could not be saved to your account. Check your connection and retry synchronization.",
+    });
+  }
+
+  async function persistDashboardWrite(key, write, successMessage = "", operation = null) {
+    pendingDashboardWrites.current.set(key, write);
+    let pendingOperation = null;
+    if (operation) {
+      pendingOperation = { ...operation, key };
+      setPendingDashboardOperations((operations) => [
+        ...operations.filter((item) => item.key !== key),
+        pendingOperation,
+      ]);
+    }
+    try {
+      await write();
+      if (pendingDashboardWrites.current.get(key) === write) {
+        pendingDashboardWrites.current.delete(key);
+        if (pendingOperation) {
+          setPendingDashboardOperations((operations) => operations.filter((item) => item !== pendingOperation));
+        }
+      }
+      if (pendingDashboardWrites.current.size === 0) {
+        setDashboardSyncState({ status: "synced", error: "" });
+      }
+      if (successMessage) setNotice(successMessage);
+    } catch {
+      reportDashboardSaveError();
+      setNotice(dashboardCacheWritable
+        ? "Your change is saved on this device, but the cloud save failed. Use Retry sync when available."
+        : "The cloud save failed and this device could not save a local fallback.");
+    }
+  }
+
+  function retryDashboardSync() {
+    setDashboardSyncState({ status: "loading", error: "" });
+    setDashboardSyncAttempt((attempt) => attempt + 1);
+    const pendingWrites = [...pendingDashboardWrites.current.entries()];
+    if (!pendingWrites.length) return;
+
+    Promise.all(pendingWrites.map(async ([key, write]) => {
+      try {
+        await write();
+        if (pendingDashboardWrites.current.get(key) === write) {
+          pendingDashboardWrites.current.delete(key);
+          const operation = pendingDashboardOperationsRef.current.find((item) => item.key === key);
+          if (operation) {
+            setPendingDashboardOperations((operations) => operations.filter((item) => item !== operation));
+          }
+        }
+        return true;
+      } catch {
+        return false;
+      }
+    })).then((results) => {
+      if (results.some((saved) => !saved)) {
+        reportDashboardSaveError();
+        setNotice("Some changes still could not be synchronized. They remain available on this device.");
+      } else if (pendingDashboardWrites.current.size === 0) {
+        setDashboardSyncState({ status: "synced", error: "" });
+        setNotice("Pending dashboard changes were synchronized.");
+      }
+    });
+  }
+
+  function saveEntry(entry, existingEntry = null) {
     const date = getTodayKey();
+    setActiveDate(date);
     if (modal === "meal") {
-      const loggedMeal = { ...entry, id: createDashboardEntryId("meal"), time: Date.now() };
-      setDashboardData((previous) => ({ ...previous, date, meals: [...previous.meals, loggedMeal] }));
-      saveDashboardMeal(userId, date, loggedMeal).catch(reportDashboardSaveError);
-      setNotice(`${entry.name} added to today's meal log.`);
+      const isEditing = Boolean(existingEntry);
+      const loggedMeal = isEditing
+        ? { ...existingEntry, ...entry, id: existingEntry.id, time: existingEntry.time }
+        : { ...entry, id: createDashboardEntryId("meal"), time: Date.now() };
+      setDashboardData((previous) => {
+        const current = resetDashboardStateForDate(previous, date);
+        return {
+          ...current,
+          date,
+          meals: isEditing
+            ? current.meals.map((meal) => meal.id === loggedMeal.id ? loggedMeal : meal)
+            : [...current.meals, loggedMeal],
+        };
+      });
+      void persistDashboardWrite(
+        `meal:${loggedMeal.id}`,
+        () => saveDashboardMeal(userId, date, loggedMeal, isEditing ? loggedMeal.id : null),
+        isEditing ? `${entry.name} updated.` : `${entry.name} added to today's meal log.`,
+        {
+          type: "meal",
+          date,
+          entry: loggedMeal,
+          ...(isEditing ? { existingId: loggedMeal.id } : {}),
+        }
+      );
     } else if (modal === "weight") {
-      const weightEntry = { id: createDashboardEntryId("weight"), weight: entry.weight, time: Date.now() };
-      setDashboardData((previous) => ({
-        ...previous,
-        date,
-        weightEntries: [...previous.weightEntries, weightEntry],
-      }));
-      setUserData((previous) => ({ ...previous, weight: String(entry.weight) }));
-      saveWeightEntry(userId, weightEntry).catch(reportDashboardSaveError);
-      setNotice(`Weight updated to ${entry.weight} kg.`);
+      const isEditing = Boolean(existingEntry);
+      const weightEntry = isEditing
+        ? { ...existingEntry, weight: entry.weight }
+        : { id: createDashboardEntryId("weight"), weight: entry.weight, time: Date.now() };
+      setDashboardData((previous) => {
+        const current = resetDashboardStateForDate(previous, date);
+        return {
+          ...current,
+          date,
+          weightEntries: isEditing
+            ? current.weightEntries.map((item) => item.id === weightEntry.id ? weightEntry : item)
+            : [...current.weightEntries, weightEntry],
+        };
+      });
+      const latestWeightTime = Math.max(0, ...weightEntries.map((item) => Number(item.time) || 0));
+      if (!isEditing || Number(existingEntry.time) >= latestWeightTime) {
+        setUserData((previous) => ({ ...previous, weight: String(entry.weight) }));
+      }
+      void persistDashboardWrite(
+        `weight:${weightEntry.id}`,
+        () => saveWeightEntry(userId, weightEntry, isEditing ? weightEntry.id : null),
+        isEditing ? "Weight entry updated." : `Weight updated to ${entry.weight} kg.`,
+        {
+          type: "weight",
+          date,
+          entry: weightEntry,
+          ...(isEditing ? { existingId: weightEntry.id } : {}),
+        }
+      );
     } else {
       const loggedWorkout = {
         ...entry,
         id: createDashboardEntryId("workout"),
         time: Date.now(),
       };
-      setDashboardData((previous) => ({
-        ...previous,
-        date,
-        steps: previous.steps + entry.steps,
-        workouts: [...previous.workouts, loggedWorkout],
-      }));
-      Promise.all([
-        saveDashboardWorkout(userId, date, loggedWorkout),
-        entry.steps > 0 ? addManualSteps(userId, date, entry.steps) : Promise.resolve(),
-      ]).catch(reportDashboardSaveError);
-      setNotice(`${entry.label} added. Meal suggestions updated for your activity.`);
+      setDashboardData((previous) => {
+        const current = resetDashboardStateForDate(previous, date);
+        return {
+          ...current,
+          date,
+          steps: current.steps + entry.steps,
+          workouts: [...current.workouts, loggedWorkout],
+        };
+      });
+      void persistDashboardWrite(
+        `workout:${loggedWorkout.id}`,
+        () => saveDashboardWorkout(userId, date, loggedWorkout),
+        `${entry.label} added. Meal suggestions updated for your activity.`,
+        { type: "workout", date, entry: loggedWorkout }
+      );
     }
-    setModal(null);
+    closeDashboardModal();
   }
 
   function addSuggestedMeal(meal) {
@@ -810,36 +1085,58 @@ export default function Dashboard({
       suggested: true,
     };
     const date = getTodayKey();
-    setDashboardData((previous) => ({
-      ...previous,
-      date,
-      meals: [...previous.meals, loggedMeal],
-    }));
-    saveDashboardMeal(userId, date, loggedMeal).catch(reportDashboardSaveError);
-    setNotice(`${meal.name} added to today's meal log.`);
+    setActiveDate(date);
+    setDashboardData((previous) => {
+      const current = resetDashboardStateForDate(previous, date);
+      return { ...current, date, meals: [...current.meals, loggedMeal] };
+    });
+    void persistDashboardWrite(
+      `meal:${loggedMeal.id}`,
+      () => saveDashboardMeal(userId, date, loggedMeal),
+      `${meal.name} added to today's meal log.`,
+      { type: "meal", date, entry: loggedMeal }
+    );
   }
 
-  function removeMeal(meal) {
+  async function removeMeal(meal) {
     const date = getTodayKey();
-    setDashboardData((previous) => ({
-      ...previous,
-      meals: previous.meals.filter((entry) => entry.id !== meal.id),
-    }));
-    setNotice(`${meal.name} removed from today's meal log.`);
-    deleteDashboardMeal(userId, date, meal.id).catch((error) => {
-      setDashboardData((previous) => previous.meals.some((entry) => entry.id === meal.id)
-        ? previous
-        : {
-            ...previous,
-            meals: [...previous.meals, meal].sort((left, right) => left.time - right.time),
-          });
-      reportDashboardSaveError(error);
+    setActiveDate(date);
+    setDashboardData((previous) => {
+      const current = resetDashboardStateForDate(previous, date);
+      return { ...current, meals: current.meals.filter((entry) => entry.id !== meal.id) };
     });
+    try {
+      await deleteDashboardMeal(userId, date, meal.id);
+      setDashboardSyncState({ status: "synced", error: "" });
+      setNotice(`${meal.name} removed from today's meal log.`);
+    } catch {
+      setDashboardData((previous) => {
+        const current = resetDashboardStateForDate(previous, date);
+        return current.meals.some((entry) => entry.id === meal.id)
+          ? current
+          : { ...current, meals: [...current.meals, meal].sort((left, right) => left.time - right.time) };
+      });
+      reportDashboardSaveError();
+      setNotice("The meal could not be removed and has been restored in your log.");
+    }
   }
 
   function addWater() {
-    setDashboardData((previous) => ({ ...previous, date: getTodayKey(), waterGlasses: Math.min(previous.waterGlasses + 1, 10) }));
-    addWaterGlass(userId, getTodayKey()).catch(reportDashboardSaveError);
+    const date = getTodayKey();
+    const current = resetDashboardStateForDate(dashboardDataRef.current, date);
+    const nextWaterGlasses = Math.min(current.waterGlasses + 1, 10);
+    if (nextWaterGlasses === current.waterGlasses) return;
+    setActiveDate(date);
+    const updated = { ...current, date, waterGlasses: nextWaterGlasses };
+    dashboardDataRef.current = updated;
+    setDashboardData(updated);
+    void persistDashboardWrite(
+      `water:${date}`,
+      () => setWaterGlasses(userId, date, nextWaterGlasses)
+        .then(() => setWaterHistoryAttempt((attempt) => attempt + 1)),
+      "",
+      { type: "water", date, waterGlasses: nextWaterGlasses }
+    );
   }
 
   const navControls = (className) => (
@@ -873,7 +1170,7 @@ export default function Dashboard({
           {profileSaveStatus === "error" && (
             <button className="text-xs font-semibold text-red-700 hover:text-red-800" onClick={onRetryProfileSave} type="button">Retry save</button>
           )}
-          <button className="dashboard-primary-button desktop-log-meal" onClick={() => setModal("meal")} type="button">
+          <button className="dashboard-primary-button desktop-log-meal" onClick={() => openDashboardModal("meal")} type="button">
             <Plus size={17} /> Log Meal
           </button>
           <button aria-label="Notifications" className="dashboard-icon-button" onClick={() => setNotice("You're all caught up. Keep following your personalized plan.")} type="button">
@@ -918,9 +1215,17 @@ export default function Dashboard({
       </aside>
 
       <main className="dashboard-main">
+        {dashboardCacheError && (
+          <p aria-live="assertive" className="mb-5 rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-900">
+            {dashboardCacheError} Existing local data was not replaced.
+          </p>
+        )}
         {dashboardSyncState.status === "error" && (
           <p aria-live="assertive" className="mb-5 rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-900">
-            Cloud sync is unavailable. Changes remain on this device until synchronization succeeds. {dashboardSyncState.error}
+            Cloud sync is unavailable. {dashboardCacheWritable
+              ? "Changes remain on this device until synchronization succeeds."
+              : "The local dashboard cache could not be updated."} {dashboardSyncState.error}{" "}
+            <button className="font-semibold underline" onClick={retryDashboardSync} type="button">Retry sync</button>
           </p>
         )}
         {accountError && (
@@ -945,6 +1250,7 @@ export default function Dashboard({
             addSuggestedMeal={addSuggestedMeal}
             addWater={addWater}
             onRemoveMeal={removeMeal}
+            onEditMeal={(meal) => openDashboardModal("meal", meal)}
             caloriesLeft={caloriesLeft}
             calorieGoal={calorieGoal}
             calorieProgress={calorieProgress}
@@ -958,7 +1264,7 @@ export default function Dashboard({
             fatGoal={fatGoal}
             meals={meals}
             notice={notice}
-            onLogMeal={() => setModal("meal")}
+            onLogMeal={() => openDashboardModal("meal")}
             proteinGoal={proteinGoal}
             suggestions={suggestions}
             today={today}
@@ -976,8 +1282,9 @@ export default function Dashboard({
           <MealPlannerPage
             addSuggestedMeal={addSuggestedMeal}
             meals={meals}
-            onLogMeal={() => setModal("meal")}
+            onLogMeal={() => openDashboardModal("meal")}
             onRemoveMeal={removeMeal}
+            onEditMeal={(meal) => openDashboardModal("meal", meal)}
             suggestions={suggestions}
             calorieGoal={calorieGoal}
             consumed={consumed}
@@ -992,23 +1299,27 @@ export default function Dashboard({
           <ActivityPage
             activity={activity}
             fitness={fitness}
-            onLogWorkout={() => setModal("workout")}
+            onLogWorkout={() => openDashboardModal("workout")}
             workouts={activity.allWorkouts}
           />
         )}
         {view === "progress" && (
           <ProgressPage
             currentWeight={currentWeight}
-            onLogWeight={() => setModal("weight")}
+            onLogWeight={() => openDashboardModal("weight")}
+            onEditWeight={(entry) => openDashboardModal("weight", entry)}
             targetWeight={targetWeight}
             userData={userData}
             weightEntries={weightEntries}
             activity={activity}
+            waterHistory={waterHistory}
+            waterHistoryError={waterHistoryError}
+            onRetryWaterHistory={() => setWaterHistoryAttempt((attempt) => attempt + 1)}
           />
         )}
       </main>
       {notice && view !== "dashboard" && <p aria-live="polite" className="dashboard-toast">{notice}</p>}
-      {modal && <DashboardModal currentWeight={currentWeight} mode={modal} onClose={() => setModal(null)} onSubmit={saveEntry} />}
+      {modal && <DashboardModal currentWeight={currentWeight} editingEntry={editingEntry} mode={modal} onClose={closeDashboardModal} onSubmit={saveEntry} />}
     </div>
   );
 }
@@ -1029,7 +1340,7 @@ function PageHeader({ eyebrow, title, description, action }) {
 function DashboardHome({
   activity, addSuggestedMeal, addWater, caloriesLeft, calorieGoal, calorieProgress, consumedCalories, consumedMacros,
   allergies, diets, foodPreferences, displayName, fatGoal, meals, notice, onLogMeal, proteinGoal, suggestions, today, waterGlasses, carbsGoal,
-  remainingMacros, onRemoveMeal, nutrition, planSaveStatus, dailyMealPlan, mealDistribution,
+  remainingMacros, onRemoveMeal, onEditMeal, nutrition, planSaveStatus, dailyMealPlan, mealDistribution,
   onMealDistributionChange, onReplacePlannedMeal,
 }) {
   return (
@@ -1106,7 +1417,7 @@ function DashboardHome({
         </div>
         {meals.length ? (
           <div className="dashboard-meal-grid">
-            {meals.map((meal) => <MealCard key={meal.id} meal={meal} onRemove={onRemoveMeal} />)}
+            {meals.map((meal) => <MealCard key={meal.id} meal={meal} onEdit={onEditMeal} onRemove={onRemoveMeal} />)}
             <button className="dashboard-add-meal-card" onClick={onLogMeal} type="button">
               <span className="dashboard-add-meal-icon"><Utensils size={20} /></span><strong>Log Next Meal</strong><span>Add a meal or snack</span><span className="dashboard-add-meal-action"><Plus size={15} /> Add meal</span>
             </button>
@@ -1327,7 +1638,7 @@ function MealRecommendationCard({ onAddMeal, slot }) {
   );
 }
 
-function MealCard({ meal, onRemove }) {
+function MealCard({ meal, onEdit, onRemove }) {
   const macroLabel = (value) => value === null || value === undefined || value === "" ? "--" : value;
   return (
     <article className="dashboard-meal-card">
@@ -1336,10 +1647,20 @@ function MealCard({ meal, onRemove }) {
         <div><h3>{meal.name}</h3><p>P {macroLabel(meal.protein)}g · C {macroLabel(meal.carbs)}g · F {macroLabel(meal.fat)}g{meal.fiber === null || meal.fiber === undefined ? "" : ` · Fibre ${meal.fiber}g`}</p></div>
         <div className="dashboard-meal-actions">
           <strong>{macroLabel(meal.calories)}<span>kcal</span></strong>
+          {onEdit && (
+            <button
+              aria-label={`Edit ${meal.name}`}
+              className="dashboard-meal-action-button"
+              onClick={() => onEdit(meal)}
+              type="button"
+            >
+              <Pencil aria-hidden="true" size={15} />
+            </button>
+          )}
           {onRemove && (
             <button
               aria-label={`Remove ${meal.name}`}
-              className="dashboard-meal-remove"
+              className="dashboard-meal-action-button"
               onClick={() => onRemove(meal)}
               type="button"
             >
@@ -1353,7 +1674,7 @@ function MealCard({ meal, onRemove }) {
 }
 
 function MealPlannerPage({
-  addSuggestedMeal, meals, onLogMeal, onRemoveMeal, suggestions, calorieGoal, consumed,
+  addSuggestedMeal, meals, onLogMeal, onRemoveMeal, onEditMeal, suggestions, calorieGoal, consumed,
   dailyMealPlan, mealDistribution, onMealDistributionChange, onReplacePlannedMeal,
 }) {
   return (
@@ -1383,7 +1704,7 @@ function MealPlannerPage({
       <section className="dashboard-data-section">
         <SectionHeading eyebrow={`${meals.length} meals`} title="Today&apos;s log" />
         {meals.length
-          ? <div className="dashboard-meal-grid">{meals.map((meal) => <MealCard key={meal.id} meal={meal} onRemove={onRemoveMeal} />)}</div>
+          ? <div className="dashboard-meal-grid">{meals.map((meal) => <MealCard key={meal.id} meal={meal} onEdit={onEditMeal} onRemove={onRemoveMeal} />)}</div>
           : <EmptyState text="Your meal log is empty. Add a recommendation or log your own meal." action={onLogMeal} actionLabel="Log a meal" />}
       </section>
     </>
@@ -1633,7 +1954,10 @@ function ActivityPage({ activity, fitness, onLogWorkout, workouts }) {
   );
 }
 
-function ProgressPage({ currentWeight, onLogWeight, targetWeight, userData, weightEntries, activity }) {
+function ProgressPage({
+  currentWeight, onLogWeight, onEditWeight, targetWeight, userData, weightEntries, activity,
+  waterHistory, waterHistoryError, onRetryWaterHistory,
+}) {
   return (
     <>
       <PageHeader action={<button className="dashboard-primary-button" onClick={onLogWeight} type="button"><Weight size={17} /> Log Weight</button>} description="A snapshot of your progress and the profile targets you selected." eyebrow="Consistency over perfection" title="Progress" />
@@ -1656,16 +1980,65 @@ function ProgressPage({ currentWeight, onLogWeight, targetWeight, userData, weig
         </div>
       </section>
       <section className="dashboard-data-section">
+        <SectionHeading eyebrow="Recent records" title="Hydration history" />
+        <p className="dashboard-section-subtitle">Daily water totals recorded in your account for the last seven days.</p>
+        {waterHistoryError ? (
+          <p aria-live="polite" className="dashboard-history-error">
+            {waterHistoryError}{" "}
+            <button className="font-semibold underline" onClick={onRetryWaterHistory} type="button">Try again</button>
+          </p>
+        ) : waterHistory.length ? (
+          <div aria-label="Hydration history for recent days" className="dashboard-water-history">
+            {waterHistory.map((day) => (
+              <article className="dashboard-water-history-row" key={day.date}>
+                <time dateTime={day.date}>
+                  {new Date(`${day.date}T00:00:00`).toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric" })}
+                </time>
+                <div
+                  aria-label={`${day.waterGlasses} of 10 glasses`}
+                  className="dashboard-water-history-track"
+                  role="img"
+                >
+                  <span style={{ width: `${day.waterGlasses * 10}%` }} />
+                </div>
+                <strong>{day.waterGlasses}/10 glasses</strong>
+              </article>
+            ))}
+          </div>
+        ) : (
+          <EmptyState text="No recent hydration records are available." />
+        )}
+      </section>
+      <section className="dashboard-data-section">
         <SectionHeading eyebrow="Recent entries" title="Weight history" />
         {weightEntries.length ? (
           <div className="dashboard-workout-list">
-            {[...weightEntries].reverse().map((entry) => (
-              <article className="dashboard-workout-row" key={entry.time}>
-                <span className="dashboard-info-icon"><Weight size={18} /></span>
-                <div><strong>{entry.weight} kg</strong><p>Weight entry</p></div>
-                <time>{new Date(entry.time).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}</time>
-              </article>
-            ))}
+            {[...weightEntries].reverse().map((entry) => {
+              const timestamp = Number(entry.time);
+              const loggedAt = Number.isFinite(timestamp) && timestamp > 0 ? new Date(timestamp) : null;
+              const hasValidDate = loggedAt !== null && Number.isFinite(loggedAt.getTime());
+              return (
+                <article className="dashboard-workout-row dashboard-weight-history-row" key={entry.id ?? entry.time}>
+                  <span className="dashboard-info-icon"><Weight size={18} /></span>
+                  <div><strong>{entry.weight} kg</strong><p>Weight entry</p></div>
+                  <time dateTime={hasValidDate ? loggedAt.toISOString() : undefined}>
+                    {hasValidDate
+                      ? `${loggedAt.toLocaleDateString()} · ${loggedAt.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}`
+                      : "--"}
+                  </time>
+                  {onEditWeight && (
+                    <button
+                      aria-label={`Edit weight entry ${entry.weight} kilograms`}
+                      className="dashboard-meal-action-button dashboard-meal-edit"
+                      onClick={() => onEditWeight(entry)}
+                      type="button"
+                    >
+                      <Pencil aria-hidden="true" size={15} />
+                    </button>
+                  )}
+                </article>
+              );
+            })}
           </div>
         ) : <EmptyState text="No weight entries yet. Log your weight to start recording your progress." action={onLogWeight} actionLabel="Log weight" />}
       </section>
@@ -1686,7 +2059,7 @@ function SectionHeading({ eyebrow, title }) {
 }
 
 function NutrientProgress({ label, current, remaining, target, color }) {
-  const progress = target && current !== null ? Math.min((current / target) * 100, 100) : 0;
+  const progress = calculateProgressPercent(current, target);
   const currentLabel = current === null ? "--" : current;
   const targetLabel = target === null ? "--" : target;
   return (

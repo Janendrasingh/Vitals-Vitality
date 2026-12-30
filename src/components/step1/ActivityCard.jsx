@@ -4,24 +4,30 @@ export default function ActivityCard({
   icon,
   active,
   onClick,
+  id,
+  describedBy,
 }) {
   return (
-    <div
+    <button
+      id={id}
+      type="button"
+      aria-pressed={active}
+      aria-describedby={describedBy}
       onClick={onClick}
-      className={`rounded-2xl p-6 cursor-pointer transition-all duration-300 border hover:-translate-y-1 hover:shadow-lg
+      className={`w-full text-left rounded-2xl p-6 cursor-pointer transition-all duration-300 border hover:-translate-y-1 hover:shadow-lg focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-green-200
       ${
         active
           ? "border-green-600 bg-green-50 shadow-lg"
           : "border-gray-200 bg-white hover:border-green-400"
       }`}
     >
-      <div className="text-2xl">{icon}</div>
+      <span className="block text-2xl">{icon}</span>
 
-      <h2 className="font-bold mt-3">{title}</h2>
+      <span className="block font-bold mt-3">{title}</span>
 
-      <p className="text-sm text-gray-500 mt-2">
+      <span className="block text-sm text-gray-500 mt-2">
         {description}
-      </p>
-    </div>
+      </span>
+    </button>
   );
 }

@@ -49,6 +49,40 @@ test("treats an empty meal log as zero consumed and preserves zero-valued target
   assert.equal(result.available, true);
 });
 
+test("reports zero remaining at and above the daily nutrition targets", () => {
+  const matchingTargets = calculateDailyNutritionBalance(targets, [{
+    calories: 2000,
+    protein: 120,
+    carbs: 220,
+    fat: 65,
+  }]);
+  assert.deepEqual(matchingTargets.remaining, {
+    calories: 0,
+    protein: 0,
+    carbohydrates: 0,
+    fat: 0,
+  });
+
+  const exceededTargets = calculateDailyNutritionBalance(targets, [{
+    calories: 2400,
+    protein: 140,
+    carbs: 250,
+    fat: 75,
+  }]);
+  assert.deepEqual(exceededTargets.consumed, {
+    calories: 2400,
+    protein: 140,
+    carbohydrates: 250,
+    fat: 75,
+  });
+  assert.deepEqual(exceededTargets.remaining, {
+    calories: 0,
+    protein: 0,
+    carbohydrates: 0,
+    fat: 0,
+  });
+});
+
 test("keeps remaining nutrients unavailable instead of treating missing logged values as zero", () => {
   const result = calculateDailyNutritionBalance(targets, [
     { calories: 500, protein: 20, carbs: 40, fat: 10 },
@@ -77,6 +111,19 @@ test("handles invalid profile targets and invalid logged values explicitly", () 
   assert.equal(result.remaining.carbohydrates, 210);
   assert.equal(result.remaining.fat, 61);
   assert.equal(result.available, false);
+});
+
+test("does not report an overflowed nutrient sum as a valid remaining total", () => {
+  const result = calculateDailyNutritionBalance(targets, [
+    { calories: Number.MAX_VALUE, protein: 20, carbs: 40, fat: 10 },
+    { calories: Number.MAX_VALUE, protein: 20, carbs: 40, fat: 10 },
+  ]);
+
+  assert.equal(result.consumed.calories, null);
+  assert.equal(result.remaining.calories, null);
+  assert.equal(result.remaining.protein, 80);
+  assert.equal(result.available, false);
+  assert.ok(result.errors.some((error) => /calories.*exceeds the supported numeric range/.test(error)));
 });
 
 test("does not interpret missing meal lists as an empty meal log", () => {

@@ -5,9 +5,13 @@ import {
   getDoc,
   getDocs,
   onSnapshot,
+  orderBy,
+  limit,
+  query,
   runTransaction,
   serverTimestamp,
   setDoc,
+  where,
 } from "firebase/firestore";
 import { db } from "./firestoreClient.js";
 
@@ -40,6 +44,14 @@ function stableHash(value) {
 
 function entryId(kind, entry) {
   if (entry?.id !== null && entry?.id !== undefined && String(entry.id)) {
+    const existingId = String(entry.id);
+    if (
+      existingId.startsWith(`${kind}-`) &&
+      /^[A-Za-z0-9_-]+$/.test(existingId) &&
+      existingId.length <= 200
+    ) {
+      return existingId;
+    }
     return `${kind}-${stableHash(`${kind}:${entry.id}`)}`;
   }
   return `${kind}-${stableHash(`${kind}:${JSON.stringify(entry)}`)}`;
@@ -57,6 +69,13 @@ function logTimestamp(entry) {
   return Number.isFinite(legacyId) && legacyId > 0 ? Math.trunc(legacyId) : 0;
 }
 
+function optionalNumber(value) {
+  if (value === null || value === undefined || (typeof value === "string" && !value.trim())) {
+    return null;
+  }
+  return Number(value);
+}
+
 function normalizeMeal(uid, date, entry) {
   const id = entryId("meal", entry);
   return {
@@ -65,10 +84,10 @@ function normalizeMeal(uid, date, entry) {
     date,
     name: String(entry?.name || "Meal").trim().slice(0, 120),
     calories: Number(entry?.calories),
-    protein: entry?.protein === null || entry?.protein === undefined ? null : Number(entry.protein),
-    carbs: entry?.carbs === null || entry?.carbs === undefined ? null : Number(entry.carbs),
-    fat: entry?.fat === null || entry?.fat === undefined ? null : Number(entry.fat),
-    fiber: entry?.fiber === null || entry?.fiber === undefined ? null : Number(entry.fiber),
+    protein: optionalNumber(entry?.protein),
+    carbs: optionalNumber(entry?.carbs),
+    fat: optionalNumber(entry?.fat),
+    fiber: optionalNumber(entry?.fiber),
     suggested: entry?.suggested === true,
     loggedAt: logTimestamp(entry),
   };
@@ -83,7 +102,7 @@ function normalizeWorkout(uid, date, entry) {
     type: String(entry?.type || "activity").slice(0, 40),
     label: String(entry?.label || "Activity").slice(0, 100),
     minutes: Number(entry?.minutes),
-    calories: Number.isFinite(Number(entry?.calories)) ? Number(entry.calories) : null,
+    calories: optionalNumber(entry?.calories),
     steps: Number.isFinite(Number(entry?.steps)) ? Number(entry.steps) : 0,
     loggedAt: logTimestamp(entry),
   };
@@ -100,6 +119,8 @@ function normalizeWeight(uid, entry) {
 }
 
 export function createDashboardRepository(database, firestore) {
+  const pendingDayEnsures = new Map();
+
   function requireDatabase() {
     if (!database) throw new Error("Firebase Firestore is not configured.");
   }
@@ -124,8 +145,24 @@ export function createDashboardRepository(database, firestore) {
     return firestore.collection(userReference(uid), "weightEntries");
   }
 
+  function requireEntryId(id) {
+    if (typeof id !== "string" || !id.trim() || id.length > 200 || id.includes("/")) {
+      throw new Error("A valid dashboard record is required.");
+    }
+  }
+
   async function ensureDay(uid, date, initial = {}) {
-    await firestore.runTransaction(database, async (transaction) => {
+    const key = `${uid}/${date}`;
+    const pendingEnsure = pendingDayEnsures.get(key);
+    if (pendingEnsure) {
+      await pendingEnsure;
+      if (Number(initial.waterGlasses) > 0 || Number(initial.steps) > 0) {
+        await ensureDay(uid, date, initial);
+      }
+      return;
+    }
+
+    const ensure = firestore.runTransaction(database, async (transaction) => {
       const reference = getDayReference(uid, date);
       const snapshot = await transaction.get(reference);
       const current = snapshot.exists() ? snapshot.data() : {};
@@ -139,13 +176,23 @@ export function createDashboardRepository(database, firestore) {
         updatedAt: firestore.serverTimestamp(),
       }, { merge: true });
     });
+    pendingDayEnsures.set(key, ensure);
+    try {
+      await ensure;
+    } finally {
+      if (pendingDayEnsures.get(key) === ensure) pendingDayEnsures.delete(key);
+    }
   }
 
-  async function saveDashboardMeal(uid, date, entry) {
+  async function saveDashboardMeal(uid, date, entry, existingId = null) {
     requireDatabase();
     requireUid(uid);
     requireDate(date);
     const meal = normalizeMeal(uid, date, entry);
+    if (existingId !== null) {
+      requireEntryId(existingId);
+      meal.id = existingId;
+    }
     validateMeal(meal);
     await ensureDay(uid, date);
     await firestore.setDoc(firestore.doc(getMealsReference(uid, date), meal.id), meal);
@@ -169,17 +216,87 @@ export function createDashboardRepository(database, firestore) {
     const workout = normalizeWorkout(uid, date, entry);
     validateWorkout(workout);
     await ensureDay(uid, date);
-    await firestore.setDoc(firestore.doc(getWorkoutsReference(uid, date), workout.id), workout);
+    await firestore.runTransaction(database, async (transaction) => {
+      const workoutReference = firestore.doc(getWorkoutsReference(uid, date), workout.id);
+      const dayReference = getDayReference(uid, date);
+      const existingWorkout = await transaction.get(workoutReference);
+      if (existingWorkout.exists()) return;
+      const daySnapshot = await transaction.get(dayReference);
+      const current = daySnapshot.exists() ? daySnapshot.data() : {};
+      const nextSteps = (Number(current.steps) || 0) + workout.steps;
+      if (nextSteps > 10000000) {
+        throw new Error("The daily step total exceeds the supported range.");
+      }
+      transaction.set(workoutReference, workout);
+      transaction.set(dayReference, {
+        date,
+        waterGlasses: Number(current.waterGlasses) || 0,
+        steps: nextSteps,
+        updatedAt: firestore.serverTimestamp(),
+      }, { merge: true });
+    });
     return workout;
   }
 
-  async function saveWeightEntry(uid, entry) {
+  async function saveWeightEntry(uid, entry, existingId = null) {
     requireDatabase();
     requireUid(uid);
     const weight = normalizeWeight(uid, entry);
+    if (existingId !== null) {
+      requireEntryId(existingId);
+      weight.id = existingId;
+    }
     validateWeight(weight);
     await firestore.setDoc(firestore.doc(getWeightEntriesReference(uid), weight.id), weight);
     return weight;
+  }
+
+  async function setWaterGlasses(uid, date, waterGlasses) {
+    requireDatabase();
+    requireUid(uid);
+    requireDate(date);
+    if (!Number.isInteger(waterGlasses) || waterGlasses < 0 || waterGlasses > 10) {
+      throw new Error("Water intake must be a whole number between 0 and 10 glasses.");
+    }
+    await firestore.runTransaction(database, async (transaction) => {
+      const reference = getDayReference(uid, date);
+      const snapshot = await transaction.get(reference);
+      const current = snapshot.exists() ? snapshot.data() : {};
+      transaction.set(reference, {
+        date,
+        waterGlasses: Math.max(Number(current.waterGlasses) || 0, waterGlasses),
+        steps: Number(current.steps) || 0,
+        updatedAt: firestore.serverTimestamp(),
+      }, { merge: true });
+    });
+  }
+
+  async function loadWaterHistory(uid, endDate, dayCount = 7) {
+    requireDatabase();
+    requireUid(uid);
+    requireDate(endDate);
+    if (!Number.isInteger(dayCount) || dayCount < 1 || dayCount > 30) {
+      throw new Error("Water history must include between 1 and 30 days.");
+    }
+    const start = new Date(`${endDate}T00:00:00.000Z`);
+    start.setUTCDate(start.getUTCDate() - dayCount + 1);
+    const startDate = start.toISOString().slice(0, 10);
+    const dayQuery = firestore.query(
+      firestore.collection(userReference(uid), "dashboardDays"),
+      firestore.where("date", ">=", startDate),
+      firestore.where("date", "<=", endDate),
+      firestore.orderBy("date", "desc"),
+      firestore.limit(dayCount)
+    );
+    const snapshot = await firestore.getDocs(dayQuery);
+    return snapshot.docs
+      .map((item) => item.data())
+      .filter((day) => day.date >= startDate && day.date <= endDate)
+      .sort((left, right) => right.date.localeCompare(left.date))
+      .map((day) => ({
+        date: day.date,
+        waterGlasses: Math.min(10, Math.max(0, Number(day.waterGlasses) || 0)),
+      }));
   }
 
   async function addWaterGlass(uid, date) {
@@ -322,10 +439,12 @@ export function createDashboardRepository(database, firestore) {
     addWaterGlass,
     deleteDashboardMeal,
     loadDashboardSnapshot,
+    loadWaterHistory,
     migrateLegacyDashboard,
     saveDashboardMeal,
     saveDashboardWorkout,
     saveWeightEntry,
+    setWaterGlasses,
     subscribeDashboard,
   };
 }
@@ -401,10 +520,14 @@ const repository = createDashboardRepository(db, {
   doc,
   getDoc,
   getDocs,
+  limit,
   onSnapshot,
+  orderBy,
+  query,
   runTransaction,
   serverTimestamp,
   setDoc,
+  where,
 });
 
 export const {
@@ -412,9 +535,11 @@ export const {
   addWaterGlass,
   deleteDashboardMeal,
   loadDashboardSnapshot,
+  loadWaterHistory,
   migrateLegacyDashboard,
   saveDashboardMeal,
   saveDashboardWorkout,
   saveWeightEntry,
+  setWaterGlasses,
   subscribeDashboard,
 } = repository;

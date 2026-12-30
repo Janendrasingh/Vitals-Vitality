@@ -1,7 +1,13 @@
 import { getApps, initializeApp } from "firebase/app";
-import { getAuth } from "firebase/auth";
+import { connectAuthEmulator, getAuth } from "firebase/auth";
 
 const environment = import.meta.env || {};
+export const useFirebaseEmulators = environment.VITE_USE_FIREBASE_EMULATORS === "true";
+const emulatorProjectId = "demo-vitals-and-vitality";
+
+if (useFirebaseEmulators && environment.VITE_FIREBASE_PROJECT_ID !== emulatorProjectId) {
+  throw new Error(`Firebase Emulator mode requires project ID "${emulatorProjectId}".`);
+}
 
 const requiredConfig = {
   apiKey: environment.VITE_FIREBASE_API_KEY,
@@ -23,3 +29,7 @@ export const firebaseApp = isFirebaseConfigured
   : null;
 
 export const auth = firebaseApp ? getAuth(firebaseApp) : null;
+
+if (auth && useFirebaseEmulators) {
+  connectAuthEmulator(auth, "http://127.0.0.1:9099", { disableWarnings: true });
+}

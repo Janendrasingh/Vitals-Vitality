@@ -1,3 +1,4 @@
+import { useState } from "react";
 import ProgressBar from "../components/common/ProgressBar";
 import Logo from "../assets/logo.webp";
 import SummaryBG from "../assets/FourthStepBG.webp";
@@ -5,8 +6,25 @@ import SummaryBG480 from "../assets/FourthStepBG-480.webp";
 import SummaryBG768 from "../assets/FourthStepBG-768.webp";
 
 import SummarySection from "../components/step4/SummarySection";
+import {
+  runIfProfileValid,
+  validateOnboardingProfile,
+} from "../onboarding/profileValidation.js";
 
-export default function Summary({ userData, onGoDashboard }) {
+const coreFields = new Set(["fullName", "age", "weight", "height", "gender", "activity", "goal"]);
+
+export default function Summary({ userData, onGoDashboard, onEditStep }) {
+  const [errors, setErrors] = useState({});
+
+  const handleGoDashboard = () => {
+    const result = runIfProfileValid(userData, validateOnboardingProfile, onGoDashboard);
+    if (!result.isValid) setErrors(result.errors);
+  };
+
+  const errorFields = Object.keys(errors);
+  const needsProfileReview = errorFields.some((field) => coreFields.has(field));
+  const needsLifestyleReview = errorFields.some((field) => !coreFields.has(field));
+
   return (
     <div className="min-h-screen bg-slate-100 flex justify-center items-center p-6">
       <div className="w-full max-w-7xl bg-white rounded-3xl shadow-2xl overflow-hidden flex flex-col lg:flex-row">
@@ -100,10 +118,45 @@ export default function Summary({ userData, onGoDashboard }) {
             <SummarySection userData={userData} />
           </div>
 
+          {errorFields.length > 0 && (
+            <section
+              aria-labelledby="onboarding-validation-title"
+              role="alert"
+              className="mt-8 rounded-2xl border border-red-200 bg-red-50 p-5 text-red-900"
+            >
+              <h2 id="onboarding-validation-title" className="font-bold">
+                Review your information before continuing
+              </h2>
+              <ul className="mt-3 list-disc space-y-1 pl-5 text-sm">
+                {errorFields.map((field) => <li key={field}>{errors[field]}</li>)}
+              </ul>
+              <div className="mt-4 flex flex-wrap gap-3">
+                {needsProfileReview && (
+                  <button
+                    type="button"
+                    onClick={() => onEditStep(1)}
+                    className="rounded-full border border-red-300 px-4 py-2 text-sm font-semibold hover:bg-red-100 focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-red-200"
+                  >
+                    Review profile details
+                  </button>
+                )}
+                {needsLifestyleReview && (
+                  <button
+                    type="button"
+                    onClick={() => onEditStep(3)}
+                    className="rounded-full border border-red-300 px-4 py-2 text-sm font-semibold hover:bg-red-100 focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-red-200"
+                  >
+                    Review lifestyle details
+                  </button>
+                )}
+              </div>
+            </section>
+          )}
+
           <div className="mt-10">
             <button
               type="button"
-              onClick={onGoDashboard}
+              onClick={handleGoDashboard}
               className="w-full rounded-full bg-linear-to-r from-[#038935] to-[#7FD37D] px-8 py-4 text-lg font-semibold text-white shadow-lg transition hover:scale-[1.02]"
             >
               Go to Dashboard →

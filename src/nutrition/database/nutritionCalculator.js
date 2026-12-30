@@ -225,13 +225,24 @@ function calculateIngredientNutrition(
     );
   }
 
+  if (Object.values(total).some((value) => value !== null && !Number.isFinite(value))) {
+    return unavailable(["A calculated nutrient total exceeds the supported numeric range."]);
+  }
+
+  const perServingValues = Object.fromEntries(Object.entries(total).map(([key, value]) => [
+    key,
+    Number.isFinite(value) ? value / servingCount : null,
+  ]));
+  if (Object.values(perServingValues).some((value) => value !== null && !Number.isFinite(value))) {
+    return unavailable(["A per-serving nutrient total exceeds the supported numeric range."]);
+  }
+
   const roundedTotal = roundNutrients(total);
-  const perServing = roundNutrients(
-    Object.fromEntries(Object.entries(total).map(([key, value]) => [
-      key,
-      Number.isFinite(value) ? value / servingCount : null,
-    ]))
-  );
+  const perServing = roundNutrients(perServingValues);
+  if ([...Object.values(roundedTotal), ...Object.values(perServing)]
+    .some((value) => value !== null && !Number.isFinite(value))) {
+    return unavailable(["A rounded nutrient total exceeds the supported numeric range."]);
+  }
   const ingredientDataVerified = resolved.every(
     ({ ingredient }) => ingredient.verificationStatus === "verified"
   );
